@@ -61,7 +61,7 @@ Add a local MCP server entry (adjust path/config location as needed):
     "servers": {
       "tempo": {
         "type": "local",
-        "command": ["node", "C:/Users/OrCon/source/repos/static/tempo-mcp/dist/index.js"],
+        "command": ["node", "C:/Users/OrCon/source/repos/static/tempo-mcp/dist/src/index.js"],
         "environment": {
           "TEMPO_API_TOKEN": "{env:TEMPO_API_TOKEN}"
         }
@@ -72,6 +72,38 @@ Add a local MCP server entry (adjust path/config location as needed):
 ```
 
 Confirm the exact local MCP config shape against your current OpenCode V2 docs before applying.
+
+## Monthly "Logged Time" PDF export
+
+The repo includes a local generator that reproduces the Tempo **Logged Time** grid: a work-item row per issue, a column per calendar day, per-day hours, and a bold total row.
+
+```powershell
+npm run build
+npm run export-pdf -- input.json output.pdf
+```
+
+`input.json`:
+
+```json
+{
+  "from": "2026-11-01",
+  "to": "2026-11-30",
+  "user": "Pravin Shewale",
+  "generatedBy": "Pravin Shewale",
+  "generatedAt": "2026-11-27T18:00:00Z",
+  "rows": [
+    {
+      "date": "2026-11-02",
+      "issueId": "335344",
+      "key": "MJ-604",
+      "summary": "Repair Tracker Changes",
+      "seconds": 28800
+    }
+  ]
+}
+```
+
+`rows` are Tempo worklogs enriched with Jira `key` and `summary`. Build them in the agent session by combining `tempo_list_worklogs` with a Jira lookup (`id in (...)` JQL), then run the CLI and save the PDF locally. The generator is local-only: no Jira credentials are added to the deployed MCP server.
 
 ## Development
 

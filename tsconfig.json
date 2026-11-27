@@ -11,7 +11,7 @@
     "forceConsistentCasingInFileNames": true,
     "declaration": false,
     "sourceMap": true,
-    "types": ["node"]
+    "types": ["node", "pdfkit"]
   },
   "include": ["src/**/*.ts", "tests/**/*.ts", "api/**/*.ts"],
   "exclude": ["node_modules", "dist"]

@@ -9,17 +9,20 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node dist/index.js",
     "dev": "node --enable-source-maps dist/index.js",
-    "test": "node --test --enable-source-maps dist/tests/**/*.test.js"
+    "test": "node --test --enable-source-maps dist/tests/**/*.test.js",
+    "export-pdf": "node --enable-source-maps dist/src/cli/export-logged-time.js"
   },
   "engines": {
     "node": ">=20"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.0.0",
+    "pdfkit": "^0.21.0",
     "zod": "^4.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "@types/pdfkit": "^0.17.7",
     "typescript": "^5.7.0"
   }
 }
