@@ -1,6 +1,6 @@
 # tempo-mcp
 
-MCP server for **Tempo Timesheets** (Tempo REST API v4). It exposes read and write worklog tools over stdio for use with OpenCode or any MCP-compatible client.
+MCP server for **Tempo Timesheets** (Tempo REST API v4). It exposes read/write worklog tools, a Logged Time PDF tool, and MCP-served skills over stdio or HTTP.
 
 ## Tools
 
@@ -13,6 +13,7 @@ MCP server for **Tempo Timesheets** (Tempo REST API v4). It exposes read and wri
 | `tempo_delete_worklog` | destructive | Delete a worklog by `worklogId`; requires `confirm=true` |
 | `tempo_get_timesheet_approval` | read | Get timesheet approval status for a user and period (`accountId`, `from`, `to`) |
 | `tempo_submit_timesheet_for_review` | write | Submit a timesheet period (`accountId`, `dateFrom`, `dateTo`, `reviewerAccountId`); requires `confirm=true` |
+| `tempo_export_logged_time_pdf` | read | Render a Logged Time PDF from worklog rows and return base64 + metadata |
 
 > Write tools are mutating. `tempo_update_worklog`, `tempo_delete_worklog`, and `tempo_submit_timesheet_for_review` require `confirm: true` as an explicit safety guard.
 
@@ -75,14 +76,9 @@ Confirm the exact local MCP config shape against your current OpenCode V2 docs b
 
 ## Monthly "Logged Time" PDF export
 
-The repo includes a local generator that reproduces the Tempo **Logged Time** grid: a work-item row per issue, a column per calendar day, per-day hours, and a bold total row.
+`tempo_export_logged_time_pdf` reproduces the Tempo **Logged Time** grid: a work-item row per issue, a column per calendar day, per-day hours, and a bold total row. It replaces the former local CLI.
 
-```powershell
-npm run build
-npm run export-pdf -- input.json output.pdf
-```
-
-`input.json`:
+Input:
 
 ```json
 {
@@ -103,7 +99,39 @@ npm run export-pdf -- input.json output.pdf
 }
 ```
 
-`rows` are Tempo worklogs enriched with Jira `key` and `summary`. Build them in the agent session by combining `tempo_list_worklogs` with a Jira lookup (`id in (...)` JQL), then run the CLI and save the PDF locally. The generator is local-only: no Jira credentials are added to the deployed MCP server.
+`rows` are Tempo worklogs enriched with Jira `key` and `summary`. Build them in the agent session by combining `tempo_list_worklogs` with Jira lookup (`id in (...)` JQL). The deployed server cannot write to the client's disk, so the tool returns:
+
+```json
+{
+  "fileName": "Pravin_Shewale_Timesheet_Nov_2026.pdf",
+  "mimeType": "application/pdf",
+  "base64": "...",
+  "bytes": 12345,
+  "dayCount": 30,
+  "issueCount": 19,
+  "totalSeconds": 604800,
+  "totalHours": 168
+}
+```
+
+The agent decodes `base64` and saves it locally. No Jira credentials are added to the MCP server.
+
+## Skills over MCP
+
+The server implements the `io.modelcontextprotocol/skills` extension (SEP-2640) using the SDK's `SkillsExtension`:
+
+- `skills/list` returns skill entries with frontmatter and complete file manifests.
+- `skills/get` returns one entry by `SKILL.md` URI.
+- `resources/read` serves each skill file under `skill://<skill>/<file>`.
+- `skill://index.json` is an additional lightweight discovery catalog with `name`, `description`, and `uri`.
+
+Current skills:
+
+| Skill | URI |
+|---|---|
+| `tempo-timesheet` | `skill://tempo-timesheet/SKILL.md` |
+
+Source files live under `skills/`. `npm run generate:skills` embeds them into `src/generated/skill-files.ts` so the deployed function can serve them without runtime filesystem access. `npm run build` runs generation automatically.
 
 ## Development
 

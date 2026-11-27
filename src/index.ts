@@ -2,7 +2,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { createTempoServer } from "./server-factory.js";
 
 async function main(): Promise<void> {
-  const server = createTempoServer();
+  const server = await createTempoServer();
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }

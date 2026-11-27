@@ -5,12 +5,12 @@
   "type": "module",
   "description": "MCP server for Tempo Timesheets (Tempo REST API v4)",
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "start": "node dist/index.js",
-    "dev": "node --enable-source-maps dist/index.js",
-    "test": "node --test --enable-source-maps dist/tests/**/*.test.js",
-    "export-pdf": "node --enable-source-maps dist/src/cli/export-logged-time.js"
+    "generate:skills": "node scripts/generate-skill-files.mjs",
+    "build": "npm run generate:skills && tsc -p tsconfig.json",
+    "typecheck": "npm run generate:skills && tsc -p tsconfig.json --noEmit",
+    "start": "node dist/src/index.js",
+    "dev": "node --enable-source-maps dist/src/index.js",
+    "test": "node --test --enable-source-maps dist/tests/**/*.test.js"
   },
   "engines": {
     "node": ">=20"
