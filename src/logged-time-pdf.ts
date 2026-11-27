@@ -1,7 +1,4 @@
-import { createRequire } from "node:module";
-
-const require = createRequire(import.meta.url);
-const PdfDocument = require("pdfkit") as new (options?: PDFKit.PDFDocumentOptions) => PDFKit.PDFDocument;
+import PdfDocument from "pdfkit";
 
 const INK = "#172b4d";
 const BORDER = "#dfe1e6";
