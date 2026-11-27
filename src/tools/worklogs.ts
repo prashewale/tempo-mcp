@@ -143,17 +143,38 @@ export function registerTempoTools(server: McpServer, client: TempoClient): void
   );
 
   server.registerTool(
+    "tempo_get_timesheet_approval",
+    {
+      description:
+        "Get the current Tempo timesheet approval for a user and period. Uses the public Tempo Cloud API (GET /4/timesheet-approvals/user/{accountId}). Read-only.",
+      inputSchema: z.object({
+        accountId: z.string().min(1).describe("Jira account ID of the timesheet owner"),
+        from: dateSchema.describe("Start date of the period (YYYY-MM-DD)"),
+        to: dateSchema.optional().describe("End date of the period (YYYY-MM-DD); defaults to from + 6 days"),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async ({ accountId, from, to }) => {
+      try {
+        const result = await client.getTimesheetApproval(accountId, from, to);
+        return asText(result);
+      } catch (error) {
+        return asError(error);
+      }
+    },
+  );
+
+  server.registerTool(
     "tempo_submit_timesheet_for_review",
     {
       description:
-        "Submit a Tempo timesheet period for review by a reviewer. Uses the Tempo Timesheets approval endpoint and requires confirm=true. The period is identified by its dateFrom (the first day of the week).",
+        "Submit a Tempo timesheet period for review. Uses the public Tempo Cloud API (POST /4/timesheet-approvals/user/{accountId}/submit) and requires confirm=true.",
       inputSchema: z.object({
-        accountId: z.string().min(1).describe("Jira account ID of whose timesheet is being submitted"),
-        dateFrom: dateSchema.describe("First day of the timesheet period (YYYY-MM-DD)"),
-        reviewerId: z.string().min(1).describe("Jira account ID of the reviewer"),
+        accountId: z.string().min(1).describe("Jira account ID of the timesheet owner"),
+        dateFrom: dateSchema.describe("Start date of the period (YYYY-MM-DD)"),
+        dateTo: dateSchema.optional().describe("End date of the period; defaults to dateFrom + 6 days"),
+        reviewerAccountId: z.string().min(1).describe("Jira account ID of the reviewer"),
         comment: z.string().optional().describe("Optional submission comment"),
-        actionName: z.string().min(1).optional().describe("Approval action name (default: submit)"),
-        selectedApprovers: z.array(z.string().min(1)).optional().describe("Additional approver account IDs"),
         confirm: z.literal(true).describe("Must be true to submit the timesheet"),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },

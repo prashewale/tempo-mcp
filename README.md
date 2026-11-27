@@ -11,7 +11,8 @@ MCP server for **Tempo Timesheets** (Tempo REST API v4). It exposes read and wri
 | `tempo_create_worklog` | write | Create a worklog (`issueId`, `timeSpentSeconds`, `startDate`, ...) |
 | `tempo_update_worklog` | write | Update a worklog by `worklogId`; requires `confirm=true` |
 | `tempo_delete_worklog` | destructive | Delete a worklog by `worklogId`; requires `confirm=true` |
-| `tempo_submit_timesheet_for_review` | write | Submit a timesheet period to a reviewer (`accountId`, `dateFrom`, `reviewerId`); requires `confirm=true` |
+| `tempo_get_timesheet_approval` | read | Get timesheet approval status for a user and period (`accountId`, `from`, `to`) |
+| `tempo_submit_timesheet_for_review` | write | Submit a timesheet period (`accountId`, `dateFrom`, `dateTo`, `reviewerAccountId`); requires `confirm=true` |
 
 > Write tools are mutating. `tempo_update_worklog`, `tempo_delete_worklog`, and `tempo_submit_timesheet_for_review` require `confirm: true` as an explicit safety guard.
 
@@ -36,7 +37,6 @@ npm run build
 |---|---:|---|---|
 | `TEMPO_API_TOKEN` | yes | - | Tempo API Bearer token |
 | `TEMPO_BASE_URL` | no | `https://api.tempo.io/4` | Tempo REST API base URL |
-| `TEMPO_APP_BASE_URL` | no | `https://app.tempo.io/rest/tempo-timesheets/6` | Tempo app REST base for timesheet approvals |
 | `TEMPO_TIMEOUT_MS` | no | `15000` | Request timeout (ms) |
 | `TEMPO_USER_AGENT` | no | `tempo-mcp/0.1.0` | HTTP User-Agent |
 
@@ -85,5 +85,6 @@ npm test
 
 - This server targets Tempo Timesheets REST API v4. Confirm endpoint/field semantics against official Tempo docs for your Tempo deployment.
 - `tempo_list_worklogs` uses `/worklogs/user/{accountId}` when `accountId` is provided; otherwise it queries `/worklogs`.
-- `tempo_submit_timesheet_for_review` posts to `/rest/tempo-timesheets/6/timesheet-approval` on the Tempo web app host; `dateFrom` identifies the week/period.
+- Timesheet approvals use the public Tempo Cloud endpoints under `/4/timesheet-approvals` (not the browser-only `/rest/tempo-timesheets/6` endpoint).
+- `tempo_submit_timesheet_for_review` posts to `/4/timesheet-approvals/user/{accountId}/submit?from=...&to=...`; `dateTo` defaults to `dateFrom + 6 days`.
 - API errors are redacted to avoid leaking tokens.

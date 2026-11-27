@@ -30,22 +30,19 @@ export type UpdateWorklogInput = Partial<CreateWorklogInput>;
 export interface SubmitTimesheetInput {
   accountId: string;
   dateFrom: string;
-  reviewerId: string;
+  dateTo?: string;
+  reviewerAccountId: string;
   comment?: string;
-  actionName?: string;
-  selectedApprovers?: string[];
 }
 
 export class TempoClient {
   private readonly baseUrl: string;
-  private readonly appBaseUrl: string;
   private readonly token: string;
   private readonly timeoutMs: number;
   private readonly userAgent: string;
 
   constructor(config: TempoConfig) {
     this.baseUrl = config.TEMPO_BASE_URL;
-    this.appBaseUrl = config.TEMPO_APP_BASE_URL;
     this.token = config.TEMPO_API_TOKEN;
     this.timeoutMs = config.TEMPO_TIMEOUT_MS;
     this.userAgent = config.TEMPO_USER_AGENT;
@@ -132,21 +129,27 @@ export class TempoClient {
     return { deleted: true, worklogId: String(worklogId) };
   }
 
+  async getTimesheetApproval(accountId: string, from: string, to?: string): Promise<unknown> {
+    return this.requestJson<unknown>(
+      "GET",
+      `timesheet-approvals/user/${encodeURIComponent(accountId)}`,
+      { query: { from, to: to ?? addDays(from, 6) } },
+    );
+  }
+
+  // Public Tempo Cloud API: POST /4/timesheet-approvals/user/{accountId}/submit
   async submitTimesheetForReview(input: SubmitTimesheetInput): Promise<unknown> {
-    const payload = {
-      accountId: input.accountId,
-      period: { dateFrom: input.dateFrom },
-      action: {
-        name: input.actionName ?? "submit",
-        comment: input.comment ?? "",
-        reviewerId: input.reviewerId,
+    return this.requestJson<unknown>(
+      "POST",
+      `timesheet-approvals/user/${encodeURIComponent(input.accountId)}/submit`,
+      {
+        query: { from: input.dateFrom, to: input.dateTo ?? addDays(input.dateFrom, 6) },
+        body: {
+          comment: input.comment ?? "",
+          reviewerAccountId: input.reviewerAccountId,
+        },
       },
-      selectedApprovers: input.selectedApprovers ?? [],
-    };
-    return this.requestJson<unknown>("POST", "timesheet-approval", {
-      body: payload,
-      baseUrl: this.appBaseUrl,
-    });
+    );
   }
 
   private async requestJson<T>(
@@ -156,10 +159,9 @@ export class TempoClient {
       query?: Record<string, QueryValue>;
       body?: unknown;
       expectEmpty?: boolean;
-      baseUrl?: string;
     },
   ): Promise<T> {
-    const url = this.buildUrl(path, opts?.query, opts?.baseUrl);
+    const url = this.buildUrl(path, opts?.query);
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.token}`,
       Accept: "application/json",
@@ -232,9 +234,9 @@ export class TempoClient {
     throw new TempoApiError({ status: 500, code: "unknown", message: "Tempo request failed." });
   }
 
-  private buildUrl(path: string, query?: Record<string, QueryValue>, baseUrl?: string): string {
+  private buildUrl(path: string, query?: Record<string, QueryValue>): string {
     const normalizedPath = path.replace(/^\/+/, "");
-    const url = new URL(`${baseUrl ?? this.baseUrl}/${normalizedPath}`);
+    const url = new URL(`${this.baseUrl}/${normalizedPath}`);
     if (query) {
       for (const [key, value] of Object.entries(query)) {
         if (value === undefined || value === null || value === "") continue;
@@ -282,6 +284,12 @@ function normalizeIssueId(issueId: string | number): string | number {
   if (typeof issueId === "number") return issueId;
   const trimmed = issueId.trim();
   return /^\d+$/.test(trimmed) ? Number(trimmed) : trimmed;
+}
+
+function addDays(date: string, days: number): string {
+  const parsed = new Date(`${date}T00:00:00Z`);
+  parsed.setUTCDate(parsed.getUTCDate() + days);
+  return parsed.toISOString().slice(0, 10);
 }
 
 function shouldRetry(status: number): boolean {
