@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { loadConfig } from "./config.js";
 import { TempoClient } from "./tempo-client.js";
-import { registerWorklogTools } from "./tools/worklogs.js";
+import { registerTempoTools } from "./tools/worklogs.js";
 
 export function createTempoServer(): McpServer {
   const config = loadConfig(process.env);
@@ -12,6 +12,6 @@ export function createTempoServer(): McpServer {
     version: "0.1.0",
   });
 
-  registerWorklogTools(server, client);
+  registerTempoTools(server, client);
   return server;
 }

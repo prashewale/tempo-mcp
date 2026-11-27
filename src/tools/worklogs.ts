@@ -19,7 +19,7 @@ function asError(error: unknown) {
   };
 }
 
-export function registerWorklogTools(server: McpServer, client: TempoClient): void {
+export function registerTempoTools(server: McpServer, client: TempoClient): void {
   server.registerTool(
     "tempo_list_worklogs",
     {
@@ -135,6 +135,32 @@ export function registerWorklogTools(server: McpServer, client: TempoClient): vo
     async ({ worklogId }) => {
       try {
         const result = await client.deleteWorklog(worklogId);
+        return asText(result);
+      } catch (error) {
+        return asError(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "tempo_submit_timesheet_for_review",
+    {
+      description:
+        "Submit a Tempo timesheet period for review by a reviewer. Uses the Tempo Timesheets approval endpoint and requires confirm=true. The period is identified by its dateFrom (the first day of the week).",
+      inputSchema: z.object({
+        accountId: z.string().min(1).describe("Jira account ID of whose timesheet is being submitted"),
+        dateFrom: dateSchema.describe("First day of the timesheet period (YYYY-MM-DD)"),
+        reviewerId: z.string().min(1).describe("Jira account ID of the reviewer"),
+        comment: z.string().optional().describe("Optional submission comment"),
+        actionName: z.string().min(1).optional().describe("Approval action name (default: submit)"),
+        selectedApprovers: z.array(z.string().min(1)).optional().describe("Additional approver account IDs"),
+        confirm: z.literal(true).describe("Must be true to submit the timesheet"),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    },
+    async ({ confirm: _confirm, ...input }) => {
+      try {
+        const result = await client.submitTimesheetForReview(input);
         return asText(result);
       } catch (error) {
         return asError(error);

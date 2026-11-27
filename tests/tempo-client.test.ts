@@ -30,6 +30,7 @@ test("listWorklogs normalizes user worklogs response", async () => {
     const client = new TempoClient({
       TEMPO_API_TOKEN: "token",
       TEMPO_BASE_URL: "https://api.tempo.io/4",
+      TEMPO_APP_BASE_URL: "https://app.tempo.io/rest/tempo-timesheets/6",
       TEMPO_TIMEOUT_MS: 5000,
       TEMPO_USER_AGENT: "test",
     });
@@ -54,6 +55,7 @@ test("createWorklog sends required payload and normalizes response", async () =>
     const client = new TempoClient({
       TEMPO_API_TOKEN: "token",
       TEMPO_BASE_URL: "https://api.tempo.io/4",
+      TEMPO_APP_BASE_URL: "https://app.tempo.io/rest/tempo-timesheets/6",
       TEMPO_TIMEOUT_MS: 5000,
       TEMPO_USER_AGENT: "test",
     });
@@ -82,11 +84,45 @@ test("deleteWorklog returns deleted confirmation", async () => {
     const client = new TempoClient({
       TEMPO_API_TOKEN: "token",
       TEMPO_BASE_URL: "https://api.tempo.io/4",
+      TEMPO_APP_BASE_URL: "https://app.tempo.io/rest/tempo-timesheets/6",
       TEMPO_TIMEOUT_MS: 5000,
       TEMPO_USER_AGENT: "test",
     });
     const result = await client.deleteWorklog(321);
     assert.deepEqual(result, { deleted: true, worklogId: "321" });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("submitTimesheetForReview posts to the Tempo approval endpoint", async () => {
+  const originalFetch = globalThis.fetch;
+  let seen: { url: string; init?: RequestInit } | undefined;
+  globalThis.fetch = async (url, init) => {
+    seen = { url: String(url), init };
+    return jsonResponse({ ok: true });
+  };
+  try {
+    const client = new TempoClient({
+      TEMPO_API_TOKEN: "token",
+      TEMPO_BASE_URL: "https://api.tempo.io/4",
+      TEMPO_APP_BASE_URL: "https://app.tempo.io/rest/tempo-timesheets/6",
+      TEMPO_TIMEOUT_MS: 5000,
+      TEMPO_USER_AGENT: "test",
+    });
+    await client.submitTimesheetForReview({
+      accountId: "author-1",
+      dateFrom: "2026-11-09",
+      reviewerId: "reviewer-1",
+    });
+    assert.equal(seen?.url, "https://app.tempo.io/rest/tempo-timesheets/6/timesheet-approval");
+    assert.equal(seen?.init?.method, "POST");
+    assert.deepEqual(JSON.parse(String(seen?.init?.body)), {
+      accountId: "author-1",
+      period: { dateFrom: "2026-11-09" },
+      action: { name: "submit", comment: "", reviewerId: "reviewer-1" },
+      selectedApprovers: [],
+    });
   } finally {
     globalThis.fetch = originalFetch;
   }
