@@ -373,23 +373,47 @@ test("IdP bearer tokens map to the verified local session and scopes", async () 
   const exportedJwk = publicKey.export({ format: "jwk" });
   const kid = "fake-idp-key";
   const jwk = { ...exportedJwk, kid, alg: "ES256", use: "sig" } as JsonWebKey;
+  const cfg = config(IDP_ENV);
+  const sessionId = "idp-session-0001";
+  const userId = "tempo:idp-user-0001";
+  const clientId = "idp-client-0001";
+  const jti = "idp-jti-0001";
+  const iat = Math.floor(NOW.getTime() / 1000);
+  const exp = iat + 3600;
+  const scope = "mcp:tools tempo:read";
 
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-    assert.equal(url, "https://idp.example.test/.well-known/jwks.json");
-    return new Response(JSON.stringify({ keys: [jwk] }), {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    });
+    if (url === `${cfg.IDP_BASE_URL}/.well-known/jwks.json`) {
+      return new Response(JSON.stringify({ keys: [jwk] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url === `${cfg.IDP_BASE_URL}/introspect`) {
+      return new Response(
+        JSON.stringify({
+          active: true,
+          jti,
+          client_id: clientId,
+          aud: cfg.IDP_RESOURCE,
+          iss: cfg.IDP_BASE_URL,
+          sub: userId,
+          sid: sessionId,
+          scope,
+          exp,
+          token_type: "Bearer",
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    assert.fail(`unexpected fetch: ${url}`);
   };
 
   try {
     const { store, app } = runtime(IDP_ENV);
     await app.ready;
-    const cfg = app.config;
-    const sessionId = "idp-session-0001";
-    const userId = "tempo:idp-user-0001";
     await store.saveSession({
       sessionId,
       userId,
@@ -408,7 +432,6 @@ test("IdP bearer tokens map to the verified local session and scopes", async () 
     const header = Buffer.from(
       JSON.stringify({ alg: "ES256", kid, typ: "JWT" }),
     ).toString("base64url");
-    const iat = Math.floor(NOW.getTime() / 1000);
     const payload = Buffer.from(
       JSON.stringify({
         iss: cfg.IDP_BASE_URL,
@@ -416,12 +439,12 @@ test("IdP bearer tokens map to the verified local session and scopes", async () 
         resource: cfg.IDP_RESOURCE,
         sub: userId,
         sid: sessionId,
-        client_id: "idp-client-0001",
-        scope: "mcp:tools tempo:read",
-        jti: "idp-jti-0001",
+        client_id: clientId,
+        scope,
+        jti,
         iat,
         nbf: iat - 30,
-        exp: iat + 3600,
+        exp,
       }),
     ).toString("base64url");
     const signature = sign("sha256", Buffer.from(`${header}.${payload}`), {

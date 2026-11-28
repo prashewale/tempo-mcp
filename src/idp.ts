@@ -48,6 +48,20 @@ export interface IdpClaims {
   exp: number;
 }
 
+/** RFC 7662-style introspection metadata returned by the central IdP. */
+export interface IdpIntrospectionResult {
+  jti?: string;
+  client_id?: string;
+  scope?: string;
+  sub?: string;
+  sid?: string;
+  aud?: string | string[];
+  iss?: string;
+  exp?: number;
+  active?: boolean;
+  token_type?: string;
+}
+
 interface JwksCache {
   url: string;
   keys: JsonWebKey[];
@@ -347,6 +361,41 @@ export function signIdpProviderAssertion(input: IdpProviderAssertionInput, confi
   );
 }
 
+/**
+ * Asks the central IdP whether an access token is still active. Any failure
+ * (network, timeout, non-2xx, malformed JSON, or inactive token) fails closed.
+ * The token is only ever sent in the form body, never in logs or error text.
+ */
+export async function introspectIdpAccessToken(
+  token: string,
+  config: TempoConfig,
+  now = new Date(),
+): Promise<IdpIntrospectionResult | undefined> {
+  if (!token || !config.IDP_BASE_URL || Number.isNaN(now.getTime())) return undefined;
+  try {
+    const response = await fetch(`${config.IDP_BASE_URL}/introspect`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+      },
+      body: `token=${token}`,
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!response.ok) return undefined;
+    const body = (await response.json()) as IdpIntrospectionResult | null;
+    if (!body || typeof body !== "object" || body.active !== true) return undefined;
+    return body;
+  } catch {
+    return undefined;
+  }
+}
+
+function introspectionAudienceMatches(value: string | string[] | undefined, expected: unknown): boolean {
+  if (typeof expected !== "string") return false;
+  return Array.isArray(value) ? value.includes(expected) : value === expected;
+}
+
 /** Validates an IdP access token for this exact protected resource. */
 export async function verifyIdpAccessToken(
   token: string,
@@ -374,6 +423,19 @@ export async function verifyIdpAccessToken(
   ) {
     return undefined;
   }
+
+  const introspection = await introspectIdpAccessToken(token, config, now);
+  if (
+    !introspection ||
+    introspection.active !== true ||
+    introspection.jti !== payload.jti ||
+    introspection.client_id !== payload.client_id ||
+    !introspectionAudienceMatches(introspection.aud, payload.aud) ||
+    introspection.exp !== payload.exp
+  ) {
+    return undefined;
+  }
+
   return {
     iss: payload.iss as string,
     aud: payload.aud as string,
