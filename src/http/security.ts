@@ -2,7 +2,9 @@ import { parseList, type TempoConfig } from "../config.js";
 
 const SECURITY_HEADERS: Record<string, string> = {
   "Cache-Control": "no-store",
-  "Content-Security-Policy": "default-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; style-src 'unsafe-inline'",
+  // Chrome enforces form-action across redirects. OAuth form posts must be
+  // able to redirect to the IdP and then to the registered client callback.
+  "Content-Security-Policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; style-src 'unsafe-inline'",
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
