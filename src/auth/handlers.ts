@@ -1,7 +1,13 @@
 import type { TempoConfig } from "../config.js";
 import { normalizeRequestedScopes, supportedScopes } from "../config.js";
 import { htmlResponse, jsonResponse, publicBaseUrl, redirectResponse } from "../http/security.js";
-import { idpEnabled, signIdpLoginAssertion, verifyIdpLoginRequest, type IdpLoginRequest } from "../idp.js";
+import {
+  idpEnabled,
+  mcpPublicJwk,
+  signIdpProviderAssertion,
+  verifyIdpSetupRequest,
+  type IdpSetupRequest,
+} from "../idp.js";
 import type { TempoCredentialSnapshot } from "../session.js";
 import { normalizeTempoBaseUrl, verifyTempoCredentials } from "../tempo-client.js";
 import {
@@ -26,7 +32,7 @@ import type {
 
 const AUTH_COOKIE = "tempo_mcp_auth";
 const OAUTH_COOKIE = "tempo_mcp_oauth_state";
-const IDP_STATE_COOKIE = "tempo_mcp_idp_state";
+const IDP_SETUP_COOKIE = "tempo_mcp_idp_setup";
 const REVEAL_COOKIE = "tempo_mcp_token_reveal";
 const OAUTH_STATE_TTL_MINUTES = 10;
 const OAUTH_CODE_TTL_MINUTES = 5;
@@ -85,7 +91,21 @@ export class AuthHandlers {
   async login(request: Request): Promise<Response> {
     const browser = await this.readBrowserAuth(request);
     const oauthState = await this.readOAuthState(request);
-    const idpState = await this.readIdpState(request);
+    const idpSetup = await this.readIdpSetup(request);
+    const idpBaseUrl = idpSetup ? undefined : this.config.IDP_BASE_URL;
+
+    // A provider setup handoff always shows the credential form, even if this
+    // browser already has a different local session.
+    if (idpSetup) {
+      return htmlResponse(
+        connectPage({
+          error: queryError(request),
+          oauth: false,
+          idp: true,
+          baseUrl: this.config.TEMPO_BASE_URL,
+        }),
+      );
+    }
 
     if (oauthState) {
       if (browser) {
@@ -98,7 +118,8 @@ export class AuthHandlers {
         connectPage({
           error: queryError(request),
           oauth: true,
-          idp: Boolean(idpState),
+          idp: false,
+          idpBaseUrl,
           baseUrl: this.config.TEMPO_BASE_URL,
         }),
       );
@@ -109,34 +130,49 @@ export class AuthHandlers {
       connectPage({
         error: queryError(request),
         oauth: false,
-        idp: Boolean(idpState),
+        idp: false,
+        idpBaseUrl,
         baseUrl: this.config.TEMPO_BASE_URL,
       }),
     );
   }
 
-  /** The central IdP hands off here; this MCP still renders its own login page. */
+  /** Legacy entry point: browser-direct sign-in is owned by the central IdP. */
   async idpLogin(request: Request): Promise<Response> {
     if (!idpEnabled(this.config)) {
       return htmlResponse(page("Sign-in unavailable", "<h2>Central sign-in is not configured.</h2>"), 503);
     }
-    const rawState = new URL(request.url).searchParams.get("state") ?? "";
-    const loginRequest = verifyIdpLoginRequest(rawState, this.config, this.now());
-    if (!loginRequest) {
-      return htmlResponse(page("Sign-in error", "<h2>The central sign-in request is invalid or expired.</h2>"), 400);
+    return redirectResponse(`${this.config.IDP_BASE_URL}/login`);
+  }
+
+  /** Verifies an IdP-signed setup request and stores it only in this MCP's browser cookie. */
+  async idpSetup(request: Request): Promise<Response> {
+    if (!idpEnabled(this.config)) {
+      return htmlResponse(page("Sign-in unavailable", "<h2>Central sign-in is not configured.</h2>"), 503);
+    }
+    const rawRequest = new URL(request.url).searchParams.get("request") ?? "";
+    const setup = await verifyIdpSetupRequest(rawRequest, this.config, this.now());
+    if (!setup) {
+      return htmlResponse(page("Sign-in error", "<h2>The provider setup request is invalid or expired.</h2>"), 400);
     }
     const response = redirectResponse("/login");
-    const maxAge = Math.max(60, Math.min(900, Math.floor(loginRequest.exp - this.now().getTime() / 1000)));
+    const maxAge = Math.max(60, Math.min(900, Math.floor(setup.exp - this.now().getTime() / 1000)));
     response.headers.append(
       "Set-Cookie",
       this.cookie(
-        IDP_STATE_COOKIE,
-        sealJson({ state: rawState, exp: loginRequest.exp }, this.keys.encryptionKey),
+        IDP_SETUP_COOKIE,
+        sealJson({ request: rawRequest, exp: setup.exp }, this.keys.encryptionKey),
         maxAge,
         request,
       ),
     );
     return response;
+  }
+
+  /** Publishes only the public half of this MCP's assertion-signing key. */
+  idpJwks(): Response {
+    if (!idpEnabled(this.config)) return jsonResponse({ keys: [] });
+    return jsonResponse({ keys: [mcpPublicJwk(this.config)] });
   }
 
   /** Verifies a Tempo API token, stores it encrypted, and creates a local session. */
@@ -157,17 +193,19 @@ export class AuthHandlers {
     const now = this.now();
     const verifiedAt = now.toISOString();
     const verified: TempoCredentialSnapshot = { ...snapshot, verifiedAt };
-    const userId = deriveUserId(verified);
+    const idpSetup = await this.readIdpSetup(request);
+    const oauthState = await this.readOAuthState(request);
+    // The IdP's opaque subject becomes this MCP's user id so its access token
+    // resolves to the verified Tempo session without carrying any credential.
+    const userId = idpSetup?.sub ?? deriveUserId(verified);
     const sessionId = randomId(24);
     const expiresAt = new Date(now.getTime() + this.config.MCP_SESSION_TTL_HOURS * 3_600_000);
-    const idpState = await this.readIdpState(request);
-    const oauthState = await this.readOAuthState(request);
 
     await this.store.saveSession({
       sessionId,
       userId,
       status: "verified",
-      clientId: oauthState?.clientId,
+      clientId: idpSetup ? undefined : oauthState?.clientId,
       snapshot: verified,
       createdAt: now,
       verifiedAt: now,
@@ -182,25 +220,8 @@ export class AuthHandlers {
       request,
     );
 
-    if (idpState) {
-      const assertion = signIdpLoginAssertion(
-        {
-          request: idpState,
-          userId,
-          sessionId,
-          sessionExpiresAt: expiresAt,
-          now,
-        },
-        this.config,
-      );
-      const target = new URL("/login/callback", idpState.baseUrl);
-      target.searchParams.set("state", idpState.rawState);
-      target.searchParams.set("assertion", assertion);
-      const response = redirectResponse(target.toString());
-      response.headers.append("Set-Cookie", browserCookie);
-      response.headers.append("Set-Cookie", this.clearCookie(IDP_STATE_COOKIE, request));
-      response.headers.append("Set-Cookie", this.clearCookie(OAUTH_COOKIE, request));
-      return response;
+    if (idpSetup) {
+      return this.idpProviderCallbackResponse(idpSetup, userId, sessionId, expiresAt, request, [browserCookie]);
     }
 
     if (oauthState) {
@@ -247,7 +268,7 @@ export class AuthHandlers {
       await this.store.revokeSession(browser.value.sessionId);
     }
     const response = redirectResponse("/login");
-    for (const name of [AUTH_COOKIE, OAUTH_COOKIE, REVEAL_COOKIE, IDP_STATE_COOKIE]) {
+    for (const name of [AUTH_COOKIE, OAUTH_COOKIE, REVEAL_COOKIE, IDP_SETUP_COOKIE]) {
       response.headers.append("Set-Cookie", this.clearCookie(name, request));
     }
     return response;
@@ -574,20 +595,50 @@ export class AuthHandlers {
     return { value, session };
   }
 
-  private async readIdpState(request: Request): Promise<(IdpLoginRequest & { rawState: string }) | undefined> {
-    const raw = readCookie(request, IDP_STATE_COOKIE);
+  private async readIdpSetup(request: Request): Promise<(IdpSetupRequest & { rawRequest: string }) | undefined> {
+    const raw = readCookie(request, IDP_SETUP_COOKIE);
     if (!raw) return undefined;
-    const stored = openJson<{ state?: unknown; exp?: unknown }>(raw, this.keys.encryptionKey);
+    const stored = openJson<{ request?: unknown; exp?: unknown }>(raw, this.keys.encryptionKey);
     if (
       !stored ||
-      typeof stored.state !== "string" ||
+      typeof stored.request !== "string" ||
       typeof stored.exp !== "number" ||
       stored.exp * 1000 <= this.now().getTime()
     ) {
       return undefined;
     }
-    const parsed = verifyIdpLoginRequest(stored.state, this.config, this.now());
-    return parsed ? { ...parsed, rawState: stored.state } : undefined;
+    const parsed = await verifyIdpSetupRequest(stored.request, this.config, this.now());
+    return parsed ? { ...parsed, rawRequest: stored.request } : undefined;
+  }
+
+  /** Returns to the IdP with an opaque ES256 assertion; no provider values are included. */
+  private idpProviderCallbackResponse(
+    setup: IdpSetupRequest & { rawRequest: string },
+    userId: string,
+    sessionId: string,
+    sessionExpiresAt: Date,
+    request: Request,
+    extraCookies: string[] = [],
+  ): Response {
+    const assertion = signIdpProviderAssertion(
+      {
+        request: setup,
+        userId,
+        sessionId,
+        sessionExpiresAt,
+        linkId: sessionId,
+        now: this.now(),
+      },
+      this.config,
+    );
+    const target = new URL("/provider-callback", setup.iss);
+    target.searchParams.set("state", setup.rawRequest);
+    target.searchParams.set("assertion", assertion);
+    const response = redirectResponse(target.toString());
+    response.headers.append("Set-Cookie", this.clearCookie(IDP_SETUP_COOKIE, request));
+    response.headers.append("Set-Cookie", this.clearCookie(OAUTH_COOKIE, request));
+    for (const value of extraCookies) response.headers.append("Set-Cookie", value);
+    return response;
   }
 
   private async readOAuthState(request: Request): Promise<OAuthRequestState | undefined> {
@@ -772,8 +823,8 @@ body{font-family:Segoe UI,Arial,sans-serif;background:#f5f7fb;margin:0;color:#14
 .card{max-width:620px;margin:6vh auto;background:#fff;padding:24px;border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.08)}
 label{display:block;margin:12px 0 6px;font-weight:600}
 input{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #ccd4e0;border-radius:8px}
-button{margin-top:18px;padding:10px 14px;border:0;border-radius:8px;background:#0b5fff;color:#fff;font-weight:600;cursor:pointer}
-button.secondary{background:#334155}
+button,.button{margin-top:18px;padding:10px 14px;border:0;border-radius:8px;background:#0b5fff;color:#fff;font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}
+button.secondary,.button.secondary{background:#334155}
 .error{color:#b00020;margin-bottom:12px}
 .ok{color:#0a7a32;font-weight:600}
 .muted{color:#5a6575;font-size:14px}
@@ -791,12 +842,18 @@ function connectPage(args: {
   error?: string;
   oauth: boolean;
   idp?: boolean;
+  idpBaseUrl?: string;
   baseUrl: string;
 }): string {
   const message = connectErrorText(args.error);
   return page(
     "Connect Tempo - Tempo MCP",
     `<h2>Connect Tempo</h2>
+${
+  args.idpBaseUrl
+    ? `<p><a class="button secondary" href="${escapeHtml(`${args.idpBaseUrl.replace(/\/+$/, "")}/login`)}">Sign in with central IdP</a></p>`
+    : ""
+}
 ${message ? `<div class="error">${escapeHtml(message)}</div>` : ""}
 <p class="muted">${
       args.idp

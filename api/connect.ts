@@ -4,6 +4,8 @@ import { handleAuthRoute, type AuthRoute } from "../src/auth/api.js";
 const ROUTES: Record<string, AuthRoute> = {
   login: "login",
   "idp/login": "idp/login",
+  "idp/setup": "idp/setup",
+  "idp/jwks": "idp/jwks",
   connect: "connect",
   connected: "connected",
   logout: "logout",

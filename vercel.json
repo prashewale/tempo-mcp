@@ -14,6 +14,8 @@
     { "source": "/refresh", "destination": "/api/oauth?route=refresh" },
     { "source": "/login", "destination": "/api/connect?route=login" },
     { "source": "/idp/login", "destination": "/api/connect?route=idp/login" },
+    { "source": "/idp/setup", "destination": "/api/connect?route=idp/setup" },
+    { "source": "/idp/jwks", "destination": "/api/connect?route=idp/jwks" },
     { "source": "/connect", "destination": "/api/connect?route=connect" },
     { "source": "/connected", "destination": "/api/connect?route=connected" },
     { "source": "/logout", "destination": "/api/connect?route=logout" },

@@ -1,10 +1,18 @@
 import assert from "node:assert/strict";
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import {
+  createHash,
+  createPublicKey,
+  generateKeyPairSync,
+  sign as signBytes,
+  verify as verifyBytes,
+  type KeyObject,
+} from "node:crypto";
 import test from "node:test";
 import { authenticateBearer, authenticateIdpBearer } from "../src/auth/context.js";
 import { hashToken, openJson } from "../src/auth/crypto.js";
+import { mcpPublicJwk } from "../src/idp.js";
 import { MemoryAuthStore } from "../src/auth/memory-store.js";
-import { createAuthRuntime, type AuthRuntime } from "../src/auth/runtime.js";
+import { createAuthRuntime } from "../src/auth/runtime.js";
 import { config, connectForm, cookieValue, FAKE_API_TOKEN, IDP_ENV, NOW } from "./helpers.js";
 
 const REDIRECT_URI = "http://127.0.0.1:4321/cb";
@@ -23,18 +31,21 @@ function runtime(overrides: NodeJS.ProcessEnv = {}) {
   };
 }
 
-function verifySignedJson<T>(value: string, key: Buffer): T | undefined {
-  const separator = value.indexOf(".");
-  if (separator < 0) return undefined;
-  const payload = value.slice(0, separator);
-  const supplied = Buffer.from(value.slice(separator + 1), "base64url");
-  const expected = createHmac("sha256", key).update(payload).digest();
-  if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return undefined;
-  return JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as T;
+function signEs256Jwt(payload: Record<string, unknown>, privateKey: KeyObject, kid: string): string {
+  const header = { alg: "ES256", kid, typ: "JWT" };
+  const data = `${Buffer.from(JSON.stringify(header)).toString("base64url")}.${Buffer.from(JSON.stringify(payload)).toString("base64url")}`;
+  const signature = signBytes("sha256", Buffer.from(data), { key: privateKey, dsaEncoding: "ieee-p1363" });
+  return `${data}.${signature.toString("base64url")}`;
 }
 
-function loginKey(secret: string): Buffer {
-  return createHash("sha256").update("tempo-mcp/idp-login\0").update(secret).digest();
+function parseJwt(value: string): { header: Record<string, unknown>; payload: Record<string, unknown>; signature: Buffer } {
+  const parts = value.split(".");
+  assert.equal(parts.length, 3);
+  return {
+    header: JSON.parse(Buffer.from(parts[0]!, "base64url").toString("utf8")) as Record<string, unknown>,
+    payload: JSON.parse(Buffer.from(parts[1]!, "base64url").toString("utf8")) as Record<string, unknown>,
+    signature: Buffer.from(parts[2]!, "base64url"),
+  };
 }
 
 test("browser connect verifies a fake token and hides provider values", async () => {
@@ -96,66 +107,99 @@ test("connect failure returns a reason code without echoing credentials", async 
   assert.ok(!(await connect.text()).includes(FAKE_API_TOKEN));
 });
 
-test("IdP handoff returns an opaque assertion carrying only session identifiers", async () => {
+test("IdP setup verifies a signed request and returns an opaque provider assertion", async () => {
   const { store, app } = runtime(IDP_ENV);
   await app.ready;
   const cfg = app.config;
-
-  const secret = cfg.IDP_LOGIN_SECRET!;
-  const request = {
-    typ: "idp_login_request",
-    requestId: "request-123456",
-    resourceId: cfg.IDP_RESOURCE_ID!,
-    scope: "mcp:tools tempo:read",
-    baseUrl: cfg.IDP_BASE_URL!,
-    exp: Math.floor(NOW.getTime() / 1000) + 600,
+  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const kid = "setup-idp-key";
+  const jwk = { ...publicKey.export({ format: "jwk" }), kid, alg: "ES256", use: "sig" } as JsonWebKey;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    assert.equal(url, `${cfg.IDP_BASE_URL}/.well-known/jwks.json`);
+    return new Response(JSON.stringify({ keys: [jwk] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
   };
-  const payload = Buffer.from(JSON.stringify(request)).toString("base64url");
-  const signature = createHmac("sha256", loginKey(secret)).update(payload).digest("base64url");
-  const state = `${payload}.${signature}`;
 
-  const idpLogin = await app.handlers.idpLogin(
-    new Request(`https://mcp.example.test/idp/login?state=${encodeURIComponent(state)}`),
-  );
-  assert.equal(idpLogin.status, 303);
-  assert.equal(idpLogin.headers.get("location"), "/login");
-  const idpCookie = cookieValue(idpLogin, "tempo_mcp_idp_state");
-  assert.ok(idpCookie);
+  try {
+    const issued = Math.floor(NOW.getTime() / 1000);
+    const setupRequest = {
+      typ: "idp_provider_setup_request",
+      iss: cfg.IDP_BASE_URL,
+      aud: "https://mcp.example.test/idp/setup",
+      sub: "idp-user-0001",
+      resourceId: cfg.IDP_RESOURCE_ID!,
+      scope: "mcp:tools tempo:read",
+      requestId: "request-123456",
+      baseUrl: cfg.IDP_BASE_URL,
+      jti: "setup-jti-0001",
+      iat: issued,
+      nbf: issued,
+      exp: issued + 600,
+    };
+    const state = signEs256Jwt(setupRequest, privateKey, kid);
 
-  const login = await app.handlers.login(
-    new Request("https://mcp.example.test/login", {
-      headers: { Cookie: `tempo_mcp_idp_state=${idpCookie}` },
-    }),
-  );
-  const loginHtml = await login.text();
-  assert.match(loginHtml, /central sign-in page/);
-  assert.ok(!loginHtml.includes(FAKE_API_TOKEN));
+    const setup = await app.handlers.idpSetup(
+      new Request(`https://mcp.example.test/idp/setup?request=${encodeURIComponent(state)}`),
+    );
+    assert.equal(setup.status, 303);
+    assert.equal(setup.headers.get("location"), "/login");
+    const setupCookie = cookieValue(setup, "tempo_mcp_idp_setup");
+    assert.ok(setupCookie);
 
-  const connect = await app.handlers.connect(
-    new Request("https://mcp.example.test/connect", {
-      method: "POST",
-      headers: { Cookie: `tempo_mcp_idp_state=${idpCookie}` },
-      body: connectForm(),
-    }),
-  );
-  assert.equal(connect.status, 303);
-  const target = new URL(connect.headers.get("location")!);
-  assert.equal(target.origin + target.pathname, `${cfg.IDP_BASE_URL}/login/callback`);
-  assert.equal(target.searchParams.get("state"), state);
+    const login = await app.handlers.login(
+      new Request("https://mcp.example.test/login", {
+        headers: { Cookie: `tempo_mcp_idp_setup=${setupCookie}` },
+      }),
+    );
+    const loginHtml = await login.text();
+    assert.match(loginHtml, /Connect the Tempo account/);
+    assert.ok(!loginHtml.includes(FAKE_API_TOKEN));
 
-  const assertion = target.searchParams.get("assertion")!;
-  assert.ok(assertion);
-  assert.ok(!assertion.includes(FAKE_API_TOKEN));
-  const decoded = verifySignedJson<Record<string, unknown>>(assertion, loginKey(secret));
-  assert.ok(decoded);
-  assert.equal(decoded.typ, "idp_login_assertion");
-  assert.equal(decoded.requestId, request.requestId);
-  assert.equal(decoded.resourceId, request.resourceId);
-  assert.equal(decoded.scope, request.scope);
-  assert.equal(typeof decoded.sessionExpiresAt, "number");
-  assert.equal(decoded.sub, [...store.sessions.values()][0]?.userId);
-  assert.equal(decoded.sid, [...store.sessions.values()][0]?.sessionId);
-  assert.equal(JSON.stringify(decoded).includes(FAKE_API_TOKEN), false);
+    const connect = await app.handlers.connect(
+      new Request("https://mcp.example.test/connect", {
+        method: "POST",
+        headers: { Cookie: `tempo_mcp_idp_setup=${setupCookie}` },
+        body: connectForm(),
+      }),
+    );
+    assert.equal(connect.status, 303);
+    const target = new URL(connect.headers.get("location")!);
+    assert.equal(target.origin + target.pathname, `${cfg.IDP_BASE_URL}/provider-callback`);
+    assert.equal(target.searchParams.get("state"), state);
+
+    const assertion = target.searchParams.get("assertion")!;
+    assert.ok(assertion);
+    assert.ok(!assertion.includes(FAKE_API_TOKEN));
+    const parsed = parseJwt(assertion);
+    const assertionKey = createPublicKey({ key: mcpPublicJwk(cfg), format: "jwk" });
+    assert.equal(
+      verifyBytes(
+        "sha256",
+        Buffer.from(`${assertion.split(".")[0]}.${assertion.split(".")[1]}`),
+        { key: assertionKey, dsaEncoding: "ieee-p1363" },
+        parsed.signature,
+      ),
+      true,
+    );
+    assert.equal(parsed.header.alg, "ES256");
+    assert.equal(parsed.payload.typ, "idp_provider_assertion");
+    assert.equal(parsed.payload.iss, cfg.IDP_RESOURCE);
+    assert.equal(parsed.payload.aud, cfg.IDP_BASE_URL);
+    assert.equal(parsed.payload.requestId, setupRequest.requestId);
+    assert.equal(parsed.payload.resourceId, setupRequest.resourceId);
+    assert.equal(parsed.payload.sub, setupRequest.sub);
+    assert.equal(parsed.payload.scope, setupRequest.scope);
+    assert.equal(typeof parsed.payload.sid, "string");
+    assert.equal(typeof parsed.payload.linkId, "string");
+    assert.equal([...store.sessions.values()][0]?.userId, setupRequest.sub);
+    assert.equal(JSON.stringify(parsed.payload).includes(FAKE_API_TOKEN), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("local OAuth PKCE issues a scoped token and rotates the refresh token once", async () => {
@@ -280,7 +324,7 @@ test("IdP bearer tokens map to the verified local session and scopes", async () 
   const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const exportedJwk = publicKey.export({ format: "jwk" });
   const kid = "fake-idp-key";
-  const jwk = { ...exportedJwk, kid } as JsonWebKey;
+  const jwk = { ...exportedJwk, kid, alg: "ES256", use: "sig" } as JsonWebKey;
 
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input) => {

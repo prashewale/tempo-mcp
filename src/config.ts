@@ -100,14 +100,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TempoConfig {
   if (parseList(config.TEMPO_ALLOWED_HOSTS).includes("*")) {
     throw new Error("Invalid Tempo MCP configuration: TEMPO_ALLOWED_HOSTS does not permit wildcard entries.");
   }
-  if (Boolean(config.IDP_BASE_URL) !== Boolean(config.IDP_LOGIN_SECRET)) {
-    throw new Error(
-      "Invalid Tempo MCP configuration: IDP_BASE_URL and IDP_LOGIN_SECRET must be configured together.",
-    );
-  }
-  if (config.IDP_LOGIN_SECRET && config.IDP_LOGIN_SECRET.length < 32) {
-    throw new Error("Invalid Tempo MCP configuration: IDP_LOGIN_SECRET must be at least 32 characters.");
-  }
+  // IDP_LOGIN_SECRET is accepted for compatibility but no longer used: all
+  // handoff messages are ES256 JWTs verified against JWKS.
   if (config.IDP_BASE_URL && !config.IDP_RESOURCE) {
     throw new Error("Invalid Tempo MCP configuration: IDP_RESOURCE is required when IDP_BASE_URL is set.");
   }
