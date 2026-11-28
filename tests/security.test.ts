@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { toAuthInfo, type AuthenticatedUser } from "../src/auth/context.js";
 import { unauthorizedResponse } from "../src/http/security.js";
 import { enabledTempoToolNames } from "../src/tools/worklogs.js";
-import { config } from "./helpers.js";
+import { config, FAKE_API_TOKEN, NOW, snapshot } from "./helpers.js";
 
 const ALL_SCOPES = ["mcp:tools", "tempo:read", "tempo:write", "tempo:destructive"] as const;
 
@@ -12,10 +13,26 @@ test("401 challenges advertise only protected-resource metadata", () => {
   const challenge = response.headers.get("www-authenticate")!;
   assert.match(
     challenge,
-    /resource_metadata="https:\/\/mcp\.example\.test\/\.well-known\/oauth-protected-resource"/,
+    /resource_metadata="https:\/\/mcp\.example\.test\/\.well-known\/oauth-protected-resource\/mcp"/,
   );
   assert.ok(!challenge.includes("login_url"));
   assert.ok(!challenge.includes("/login"));
+});
+
+test("MCP auth context does not expose provider credentials", () => {
+  const user: AuthenticatedUser = {
+    token: "opaque-mcp-token",
+    tokenId: "token-0001",
+    userId: "tempo-user-0001",
+    sessionId: "session-0001",
+    scopes: new Set(["mcp:tools"]) as AuthenticatedUser["scopes"],
+    sessionExpiresAt: new Date(NOW.getTime() + 3_600_000),
+    tokenExpiresAt: new Date(NOW.getTime() + 3_600_000),
+    snapshot: snapshot(),
+  };
+  const info = toAuthInfo(user);
+  assert.ok(!JSON.stringify(info.extra).includes(FAKE_API_TOKEN));
+  assert.ok(!("snapshot" in (info.extra as Record<string, unknown>)));
 });
 
 test("read tools stay available while mutating tools require gates and scopes", () => {

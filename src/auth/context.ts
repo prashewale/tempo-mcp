@@ -125,7 +125,6 @@ export function toAuthInfo(user: AuthenticatedUser): AuthInfo {
       userId: user.userId,
       sessionId: user.sessionId,
       oauthClientId: user.oauthClientId,
-      snapshot: user.snapshot,
     },
   };
 }

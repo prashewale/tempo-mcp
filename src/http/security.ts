@@ -41,9 +41,15 @@ export function unauthorizedResponse(request: Request, config: TempoConfig): Res
     },
     401,
   );
+  let resourcePath = "";
+  try {
+    resourcePath = new URL(request.url).pathname.replace(/\/+$/, "");
+  } catch {
+    resourcePath = "";
+  }
   response.headers.set(
     "WWW-Authenticate",
-    `Bearer realm="tempo-mcp", error="invalid_token", resource_metadata="${baseUrl}/.well-known/oauth-protected-resource"`,
+    `Bearer realm="tempo-mcp", error="invalid_token", resource_metadata="${baseUrl}/.well-known/oauth-protected-resource${resourcePath}"`,
   );
   return response;
 }
