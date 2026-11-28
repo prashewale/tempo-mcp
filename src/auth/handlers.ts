@@ -22,6 +22,7 @@ import {
   type AuthKeys,
 } from "./crypto.js";
 import { buildAuthorizationRedirect, isAllowedRegistration, redirectUriMatches, verifyPkce } from "./oauth.js";
+import { connectedPage, connectPage, noticePage } from "../ui/pages.js";
 import type {
   AuthStore,
   OAuthClientRecord,
@@ -144,7 +145,7 @@ export class AuthHandlers {
   /** Legacy entry point: browser-direct sign-in is owned by the central IdP. */
   async idpLogin(request: Request): Promise<Response> {
     if (!idpEnabled(this.config)) {
-      return htmlResponse(page("Sign-in unavailable", "<h2>Central sign-in is not configured.</h2>"), 503);
+      return htmlResponse(noticePage("Sign-in unavailable", "Central sign-in is not configured."), 503);
     }
     return redirectResponse(`${this.config.IDP_BASE_URL}/login`);
   }
@@ -152,12 +153,12 @@ export class AuthHandlers {
   /** Verifies an IdP-signed setup request and stores it only in this MCP's browser cookie. */
   async idpSetup(request: Request): Promise<Response> {
     if (!idpEnabled(this.config)) {
-      return htmlResponse(page("Sign-in unavailable", "<h2>Central sign-in is not configured.</h2>"), 503);
+      return htmlResponse(noticePage("Sign-in unavailable", "Central sign-in is not configured."), 503);
     }
     const rawRequest = new URL(request.url).searchParams.get("request") ?? "";
     const setup = await verifyIdpSetupRequest(rawRequest, this.config, this.now());
     if (!setup) {
-      return htmlResponse(page("Sign-in error", "<h2>The provider setup request is invalid or expired.</h2>"), 400);
+      return htmlResponse(noticePage("Sign-in error", "The provider setup request is invalid or expired."), 400);
     }
     const response = redirectResponse("/login");
     const maxAge = Math.max(60, Math.min(900, Math.floor(setup.exp - this.now().getTime() / 1000)));
@@ -794,127 +795,4 @@ function isHttps(request: Request): boolean {
   } catch {
     return false;
   }
-}
-
-function escapeHtml(value: unknown): string {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
-function connectErrorText(code: string | undefined): string {
-  switch (code) {
-    case "invalid_form":
-      return "Complete the form and submit it again.";
-    case "connect_failed":
-      return "The Tempo API token could not be verified. Check it and try again.";
-    case "session_expired":
-      return "Your connection session expired. Please connect again.";
-    default:
-      return "";
-  }
-}
-
-function page(title: string, body: string): string {
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>${escapeHtml(title)}</title>
-<style>
-body{font-family:Segoe UI,Arial,sans-serif;background:#f5f7fb;margin:0;color:#14213d}
-.card{max-width:620px;margin:6vh auto;background:#fff;padding:24px;border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.08)}
-label{display:block;margin:12px 0 6px;font-weight:600}
-input{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #ccd4e0;border-radius:8px}
-button,.button{margin-top:18px;padding:10px 14px;border:0;border-radius:8px;background:#0b5fff;color:#fff;font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}
-button.secondary,.button.secondary{background:#334155}
-.error{color:#b00020;margin-bottom:12px}
-.ok{color:#0a7a32;font-weight:600}
-.muted{color:#5a6575;font-size:14px}
-code{display:block;word-break:break-all;background:#f0f3f8;padding:12px;border-radius:8px}
-.actions{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-top:16px}
-ul{list-style:none;padding:0}li{padding:10px 0;border-bottom:1px solid #eef2f7;display:flex;justify-content:space-between;gap:12px}
-form{display:inline}
-</style>
-</head>
-<body><div class="card">${body}</div></body>
-</html>`;
-}
-
-function connectPage(args: {
-  error?: string;
-  oauth: boolean;
-  idp?: boolean;
-  idpBaseUrl?: string;
-  oauthStateToken?: string;
-  baseUrl: string;
-}): string {
-  const message = connectErrorText(args.error);
-  return page(
-    "Connect Tempo - Tempo MCP",
-    `<h2>Connect Tempo</h2>
-${
-  args.idpBaseUrl
-    ? `<p><a class="button secondary" href="${escapeHtml(`${args.idpBaseUrl.replace(/\/+$/, "")}/login`)}">Sign in with central IdP</a></p>`
-    : ""
-}
-${message ? `<div class="error">${escapeHtml(message)}</div>` : ""}
-<p class="muted">${
-      args.idp
-        ? "Connect the Tempo account you want this MCP client to access. After verification you will return to the central sign-in page for consent."
-        : args.oauth
-          ? "Approve the MCP client by connecting the Tempo account you want it to access."
-          : "Connect Tempo with an API token. The token is encrypted at rest and never displayed again."
-    }</p>
-<form method="post" action="/connect">
-${args.oauthStateToken ? `<input type="hidden" name="oauth_state" value="${escapeHtml(args.oauthStateToken)}" />` : ""}
-<label for="apiToken">Tempo API token</label>
-<input id="apiToken" name="apiToken" type="password" autocomplete="off" required />
-<label for="baseUrl">Tempo API base URL <span class="muted">(optional)</span></label>
-<input id="baseUrl" name="baseUrl" type="url" value="${escapeHtml(args.baseUrl)}" />
-<button type="submit">Verify &amp; Connect</button>
-</form>
-<p class="muted">This form accepts only a Tempo API token. Write and destructive tools are disabled by default.</p>`,
-  );
-}
-
-function connectedPage(args: {
-  tokens: TokenSummary[];
-  token?: string;
-  now: Date;
-}): string {
-  const tokenBlock = args.token
-    ? `<h3>Your MCP bearer token</h3><p class="muted">Copy this token now. It is shown only once.</p><code>${escapeHtml(args.token)}</code>`
-    : `<p class="muted">No new token to display. Create one below when you need a token for an MCP client.</p>`;
-  const list = args.tokens.length
-    ? `<ul>${args.tokens
-        .map((token) => {
-          const active = !token.revokedAt && token.expiresAt.getTime() > args.now.getTime();
-          const button = active
-            ? `<form method="post" action="/tokens/revoke"><input type="hidden" name="tokenId" value="${escapeHtml(token.tokenId)}" /><button class="secondary" type="submit">Revoke</button></form>`
-            : `<span class="muted">${token.revokedAt ? "Revoked" : "Expired"}</span>`;
-          return `<li><span>${escapeHtml(token.scope)} · created ${escapeHtml(token.createdAt.toISOString())}</span>${button}</li>`;
-        })
-        .join("")}</ul>`
-    : `<p class="muted">No tokens have been issued.</p>`;
-
-  return page(
-    "Tempo Connected - Tempo MCP",
-    `<h2>Tempo MCP</h2>
-<p class="ok">Tempo connection verified.</p>
-<p class="muted">Provider credentials and settings are not displayed. Session details are kept server-side.</p>
-${tokenBlock}
-<h3>MCP endpoint</h3>
-<p class="muted">Use <code style="display:inline">/mcp</code> with <code style="display:inline">Authorization: Bearer &lt;token&gt;</code>.</p>
-<h3>Tokens</h3>
-${list}
-<div class="actions">
-<form method="post" action="/tokens"><button class="secondary" type="submit">Create new token</button></form>
-<form method="post" action="/logout"><button type="submit">Disconnect</button></form>
-</div>`,
-  );
 }

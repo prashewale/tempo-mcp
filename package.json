@@ -6,8 +6,9 @@
   "description": "MCP server for Tempo Timesheets (Tempo REST API v4)",
   "scripts": {
     "generate:skills": "node scripts/generate-skill-files.mjs",
-    "build": "npm run generate:skills && tsc -p tsconfig.json",
-    "typecheck": "npm run generate:skills && tsc -p tsconfig.json --noEmit",
+    "generate:ui": "tailwindcss -c tailwind.config.cjs -i src/ui/styles.css -o src/generated/ui.css --minify && node scripts/embed-ui-styles.mjs",
+    "build": "npm run generate:skills && npm run generate:ui && tsc -p tsconfig.json",
+    "typecheck": "npm run generate:skills && npm run generate:ui && tsc -p tsconfig.json --noEmit",
     "start": "node dist/src/index.js",
     "dev": "node --enable-source-maps dist/src/index.js",
     "test": "node --test --enable-source-maps dist/tests/**/*.test.js"
@@ -19,11 +20,16 @@
     "@modelcontextprotocol/server": "^2.0.0",
     "mongodb": "^7.9.1",
     "pdfkit": "^0.21.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "zod": "^4.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/pdfkit": "^0.17.7",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "tailwindcss": "^3.4.19",
     "typescript": "^5.7.0"
   }
 }

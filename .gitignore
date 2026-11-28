@@ -6,3 +6,7 @@ dist/
 *.log
 .DS_Store
 .vercel
+
+# Generated UI build output
+src/generated/ui.css
+src/generated/ui-styles.ts
