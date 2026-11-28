@@ -92,7 +92,10 @@ export class AuthHandlers {
     const browser = await this.readBrowserAuth(request);
     const oauthState = await this.readOAuthState(request);
     const idpSetup = await this.readIdpSetup(request);
-    const idpBaseUrl = idpSetup ? undefined : this.config.IDP_BASE_URL;
+    // A client-initiated flow must finish at the client's redirect URI. The
+    // generic IdP login button would abandon it, so only show it for browser sign-in.
+    const idpBaseUrl = idpSetup || oauthState ? undefined : this.config.IDP_BASE_URL;
+    const oauthStateToken = oauthState ? sign(oauthState.stateId, this.keys.signingKey) : undefined;
 
     // A provider setup handoff always shows the credential form, even if this
     // browser already has a different local session.
@@ -120,6 +123,7 @@ export class AuthHandlers {
           oauth: true,
           idp: false,
           idpBaseUrl,
+          oauthStateToken,
           baseUrl: this.config.TEMPO_BASE_URL,
         }),
       );
@@ -194,7 +198,7 @@ export class AuthHandlers {
     const verifiedAt = now.toISOString();
     const verified: TempoCredentialSnapshot = { ...snapshot, verifiedAt };
     const idpSetup = await this.readIdpSetup(request);
-    const oauthState = await this.readOAuthState(request);
+    const oauthState = await this.readOAuthState(request, form);
     // The IdP's opaque subject becomes this MCP's user id so its access token
     // resolves to the verified Tempo session without carrying any credential.
     const userId = idpSetup?.sub ?? deriveUserId(verified);
@@ -641,14 +645,17 @@ export class AuthHandlers {
     return response;
   }
 
-  private async readOAuthState(request: Request): Promise<OAuthRequestState | undefined> {
-    const raw = readCookie(request, OAUTH_COOKIE);
-    if (!raw) return undefined;
-    const stateId = verify(raw, this.keys.signingKey);
-    if (!stateId) return undefined;
-    const state = await this.store.getOAuthState(stateId);
-    if (!state || state.expiresAt.getTime() <= this.now().getTime()) return undefined;
-    return state;
+  private async readOAuthState(request: Request, form?: FormData | undefined): Promise<OAuthRequestState | undefined> {
+    const candidates = [readCookie(request, OAUTH_COOKIE), String(form?.get("oauth_state") ?? "").trim()].filter(
+      (value): value is string => Boolean(value),
+    );
+    for (const raw of candidates) {
+      const stateId = verify(raw, this.keys.signingKey);
+      if (!stateId) continue;
+      const state = await this.store.getOAuthState(stateId);
+      if (state && state.expiresAt.getTime() > this.now().getTime()) return state;
+    }
+    return undefined;
   }
 
   private async oauthCodeResponse(
@@ -843,6 +850,7 @@ function connectPage(args: {
   oauth: boolean;
   idp?: boolean;
   idpBaseUrl?: string;
+  oauthStateToken?: string;
   baseUrl: string;
 }): string {
   const message = connectErrorText(args.error);
@@ -863,6 +871,7 @@ ${message ? `<div class="error">${escapeHtml(message)}</div>` : ""}
           : "Connect Tempo with an API token. The token is encrypted at rest and never displayed again."
     }</p>
 <form method="post" action="/connect">
+${args.oauthStateToken ? `<input type="hidden" name="oauth_state" value="${escapeHtml(args.oauthStateToken)}" />` : ""}
 <label for="apiToken">Tempo API token</label>
 <input id="apiToken" name="apiToken" type="password" autocomplete="off" required />
 <label for="baseUrl">Tempo API base URL <span class="muted">(optional)</span></label>

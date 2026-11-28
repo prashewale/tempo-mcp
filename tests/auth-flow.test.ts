@@ -319,6 +319,54 @@ test("local OAuth PKCE issues a scoped token and rotates the refresh token once"
   assert.equal((await codeReplay.json()).error, "invalid_grant");
 });
 
+test("OAuth client login returns to the client callback without the IdP handoff button", async () => {
+  const { app } = runtime();
+  await app.ready;
+
+  const register = await app.handlers.registerOAuthClient(
+    new Request("https://mcp.example.test/register", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ redirect_uris: [REDIRECT_URI], client_name: "OpenCode Test" }),
+    }),
+  );
+  const { client_id: clientId } = (await register.json()) as { client_id: string };
+  const verifier = "v".repeat(43);
+  const challenge = createHash("sha256").update(verifier, "ascii").digest("base64url");
+  const authorize = await app.handlers.authorize(
+    new Request(
+      `https://mcp.example.test/authorize?response_type=code&client_id=${clientId}` +
+        `&redirect_uri=${encodeURIComponent(REDIRECT_URI)}&code_challenge=${challenge}` +
+        `&code_challenge_method=S256&scope=tempo%3Aread&state=opencode-state`,
+    ),
+  );
+  const oauthCookie = cookieValue(authorize, "tempo_mcp_oauth_state");
+  assert.ok(oauthCookie);
+
+  const login = await app.handlers.login(
+    new Request("https://mcp.example.test/login?oauth=1", {
+      headers: { Cookie: `tempo_mcp_oauth_state=${oauthCookie}` },
+    }),
+  );
+  const html = await login.text();
+  assert.ok(!html.includes("Sign in with central IdP"));
+  const stateToken = html.match(/name="oauth_state" value="([^"]+)"/)?.[1];
+  assert.ok(stateToken);
+
+  // Even if the state cookie is lost, the hidden signed state must keep the
+  // client-initiated flow on the path back to its redirect URI.
+  const connect = await app.handlers.connect(
+    new Request("https://mcp.example.test/connect", {
+      method: "POST",
+      body: connectForm({ oauth_state: stateToken! }),
+    }),
+  );
+  const redirect = new URL(connect.headers.get("location")!);
+  assert.equal(redirect.origin + redirect.pathname, REDIRECT_URI);
+  assert.equal(redirect.searchParams.get("state"), "opencode-state");
+  assert.ok(redirect.searchParams.get("code"));
+});
+
 test("IdP bearer tokens map to the verified local session and scopes", async () => {
   const { generateKeyPairSync, sign } = await import("node:crypto");
   const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
