@@ -7,7 +7,7 @@
   "scripts": {
     "generate:skills": "node scripts/generate-skill-files.mjs",
     "generate:ui": "tailwindcss -c tailwind.config.cjs -i src/ui/styles.css -o src/generated/ui.css --minify && node scripts/embed-ui-styles.mjs",
-    "build": "npm run generate:skills && npm run generate:ui && tsc -p tsconfig.json",
+    "build": "npm run generate:skills && npm run generate:ui && tsc -p tsconfig.json && node scripts/expose-ui-js.mjs",
     "typecheck": "npm run generate:skills && npm run generate:ui && tsc -p tsconfig.json --noEmit",
     "start": "node dist/src/index.js",
     "dev": "node --enable-source-maps dist/src/index.js",

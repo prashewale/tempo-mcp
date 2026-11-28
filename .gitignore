@@ -10,3 +10,4 @@ dist/
 # Generated UI build output
 src/generated/ui.css
 src/generated/ui-styles.ts
+src/ui/*.js
