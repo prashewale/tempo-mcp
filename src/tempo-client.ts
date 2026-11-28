@@ -1,5 +1,6 @@
+import { isIP } from "node:net";
 import { TempoApiError, redactErrorMessage } from "./errors.js";
-import type { TempoConfig } from "./config.js";
+import { parseList, type TempoConfig } from "./config.js";
 import type { TempoWorklog, TempoWorklogListResult } from "./types.js";
 
 type QueryValue = string | number | boolean | undefined | null;
@@ -41,9 +42,14 @@ export class TempoClient {
   private readonly timeoutMs: number;
   private readonly userAgent: string;
 
-  constructor(config: TempoConfig) {
+  constructor(
+    config: Pick<
+      TempoConfig,
+      "TEMPO_API_TOKEN" | "TEMPO_BASE_URL" | "TEMPO_TIMEOUT_MS" | "TEMPO_USER_AGENT"
+    >,
+  ) {
     this.baseUrl = config.TEMPO_BASE_URL;
-    this.token = config.TEMPO_API_TOKEN;
+    this.token = config.TEMPO_API_TOKEN ?? "";
     this.timeoutMs = config.TEMPO_TIMEOUT_MS;
     this.userAgent = config.TEMPO_USER_AGENT;
   }
@@ -161,6 +167,13 @@ export class TempoClient {
       expectEmpty?: boolean;
     },
   ): Promise<T> {
+    if (!this.token) {
+      throw new TempoApiError({
+        status: 401,
+        code: "missing_token",
+        message: "Tempo API token is not available for this session.",
+      });
+    }
     const url = this.buildUrl(path, opts?.query);
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.token}`,
@@ -244,6 +257,80 @@ export class TempoClient {
       }
     }
     return url.toString();
+  }
+}
+
+/**
+ * Validates a user-supplied provider base URL without ever including its value
+ * in an error. HTTPS is required except for explicit loopback HTTP clients.
+ */
+export function normalizeTempoBaseUrl(value: string, config: TempoConfig): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new TempoApiError({
+      status: 400,
+      code: "invalid_base_url",
+      message: "Tempo API base URL is invalid.",
+    });
+  }
+
+  const host = parsed.hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
+  const loopback =
+    host === "localhost" ||
+    (isIP(host) === 4 && host.startsWith("127.")) ||
+    (isIP(host) === 6 && (host === "::1" || host === "0:0:0:0:0:0:0:1"));
+  const allowedHosts = parseList(config.TEMPO_ALLOWED_HOSTS).map((entry) => entry.toLowerCase());
+
+  if (
+    (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback)) ||
+    parsed.username ||
+    parsed.password ||
+    parsed.hash ||
+    (allowedHosts.length > 0 && !allowedHosts.includes(host))
+  ) {
+    throw new TempoApiError({
+      status: 400,
+      code: "invalid_base_url",
+      message: "Tempo API base URL is not permitted.",
+    });
+  }
+
+  return parsed.toString().replace(/\/+$/, "");
+}
+
+/**
+ * Read-only credential probe used by the browser connection flow. It returns
+ * no provider values and throws only reason-coded errors.
+ */
+export async function verifyTempoCredentials(
+  apiToken: string,
+  baseUrl: string,
+  config: TempoConfig,
+): Promise<void> {
+  const normalizedBaseUrl = normalizeTempoBaseUrl(baseUrl, config);
+  if (!apiToken || apiToken.length > 8192) {
+    throw new TempoApiError({
+      status: 401,
+      code: "connect_failed",
+      message: "Tempo credentials could not be verified.",
+    });
+  }
+
+  const probeConfig: TempoConfig = {
+    ...config,
+    TEMPO_API_TOKEN: apiToken,
+    TEMPO_BASE_URL: normalizedBaseUrl,
+  };
+  try {
+    await new TempoClient(probeConfig).listWorklogs({ limit: 1 });
+  } catch {
+    throw new TempoApiError({
+      status: 401,
+      code: "connect_failed",
+      message: "Tempo credentials could not be verified.",
+    });
   }
 }
 

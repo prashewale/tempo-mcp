@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.0.0",
+    "mongodb": "^7.9.1",
     "pdfkit": "^0.21.0",
     "zod": "^4.0.0"
   },
