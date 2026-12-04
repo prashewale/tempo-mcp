@@ -29,7 +29,8 @@ export interface IdpProviderAssertionInput {
   request: IdpSetupRequest;
   userId: string;
   sessionId: string;
-  sessionExpiresAt: Date;
+  sessionLifetime?: "persistent";
+  sessionExpiresAt: Date | null;
   now?: Date;
   linkId?: string;
 }
@@ -46,6 +47,33 @@ export interface IdpClaims {
   iat: number;
   nbf: number;
   exp: number;
+}
+
+export interface IdpProviderSessionRequest {
+  sub: string;
+  sid: string;
+  action: "status" | "deactivate" | "delete";
+  renew?: boolean;
+}
+
+/** Only the trusted IdP may issue short-lived, resource/owner-bound management commands. */
+export async function verifyProviderSessionRequest(
+  token: string,
+  config: TempoConfig,
+  now = new Date(),
+): Promise<IdpProviderSessionRequest | undefined> {
+  const payload = await verifyIdpJwt(token, config, now);
+  if (!payload || payload.typ !== "idp_provider_session_request" ||
+    payload.aud !== `${mcpBaseUrl(config)}/idp/session` ||
+    typeof payload.resourceId !== "string" || !payload.resourceId || payload.resourceId.length > 128 ||
+    (config.IDP_RESOURCE_ID && payload.resourceId !== config.IDP_RESOURCE_ID) ||
+    typeof payload.sub !== "string" || !payload.sub || payload.sub.length > 256 ||
+    typeof payload.sid !== "string" || !payload.sid || payload.sid.length > 256 ||
+    typeof payload.jti !== "string" || payload.jti.length < 8 || payload.jti.length > 128 ||
+    !["status", "deactivate", "delete"].includes(String(payload.action)) ||
+    typeof payload.exp !== "number" || payload.exp * 1000 > now.getTime() + 5 * 60_000 ||
+    (payload.renew !== undefined && typeof payload.renew !== "boolean")) return undefined;
+  return payload as unknown as IdpProviderSessionRequest;
 }
 
 /** RFC 7662-style introspection metadata returned by the central IdP. */
@@ -265,9 +293,9 @@ async function verifyIdpJwt(
   const payload = parsed.payload;
   if (
     payload.iss !== config.IDP_BASE_URL ||
-    typeof payload.iat !== "number" ||
-    typeof payload.nbf !== "number" ||
-    typeof payload.exp !== "number" ||
+    typeof payload.iat !== "number" || !Number.isFinite(payload.iat) || payload.iat * 1000 > now.getTime() ||
+    typeof payload.nbf !== "number" || !Number.isFinite(payload.nbf) ||
+    typeof payload.exp !== "number" || !Number.isFinite(payload.exp) ||
     payload.exp * 1000 <= now.getTime() ||
     payload.nbf * 1000 > now.getTime() ||
     payload.exp <= payload.iat
@@ -339,7 +367,7 @@ export async function verifyIdpSetupRequest(
 export function signIdpProviderAssertion(input: IdpProviderAssertionInput, config: TempoConfig): string {
   const now = input.now ?? new Date();
   const issued = Math.floor(now.getTime() / 1000);
-  const expires = Math.floor(Math.min(input.sessionExpiresAt.getTime(), now.getTime() + 10 * 60_000) / 1000);
+  const expires = Math.floor(Math.min(input.sessionExpiresAt?.getTime() ?? Infinity, now.getTime() + 10 * 60_000) / 1000);
   return signJwt(
     {
       typ: "idp_provider_assertion",
@@ -350,7 +378,8 @@ export function signIdpProviderAssertion(input: IdpProviderAssertionInput, confi
       sub: input.userId,
       sid: input.sessionId,
       linkId: input.linkId ?? randomBytes(16).toString("hex"),
-      sessionExpiresAt: input.sessionExpiresAt.getTime(),
+      sessionLifetime: input.sessionLifetime ?? (input.sessionExpiresAt === null ? "persistent" : "expiring"),
+      sessionExpiresAt: input.sessionExpiresAt?.getTime() ?? null,
       scope: input.request.scope,
       jti: randomBytes(16).toString("hex"),
       iat: issued,

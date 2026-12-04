@@ -325,11 +325,12 @@ export async function verifyTempoCredentials(
   };
   try {
     await new TempoClient(probeConfig).listWorklogs({ limit: 1 });
-  } catch {
+  } catch (error) {
+    const rejected = error instanceof TempoApiError && [401, 403].includes(error.status);
     throw new TempoApiError({
-      status: 401,
-      code: "connect_failed",
-      message: "Tempo credentials could not be verified.",
+      status: rejected ? error.status : 503,
+      code: rejected ? "connect_failed" : "provider_unavailable",
+      message: rejected ? "Tempo credentials could not be verified." : "Tempo is temporarily unavailable. Try again later.",
     });
   }
 }

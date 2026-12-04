@@ -10,7 +10,9 @@ export interface StoredSession {
   createdAt: Date;
   verifiedAt: Date;
   updatedAt: Date;
-  expiresAt: Date;
+  lifetime?: "persistent";
+  /** Legacy storage field only; provider authorization no longer uses this expiry. */
+  expiresAt?: Date;
 }
 
 export interface StoredToken {
@@ -97,6 +99,7 @@ export interface AuthStore {
   saveSession(session: StoredSession): Promise<void>;
   getSession(sessionId: string): Promise<StoredSession | undefined>;
   revokeSession(sessionId: string): Promise<void>;
+  deleteSession(sessionId: string): Promise<void>;
 
   createToken(token: StoredToken): Promise<void>;
   getTokenByHash(tokenHash: string): Promise<StoredToken | undefined>;

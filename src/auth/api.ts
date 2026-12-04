@@ -12,6 +12,7 @@ export type AuthRoute =
   | "idp/login"
   | "idp/setup"
   | "idp/jwks"
+  | "idp/session"
   | "connected"
   | "logout"
   | "tokens"
@@ -51,6 +52,9 @@ export async function handleAuthRoute(route: AuthRoute, request: Request): Promi
       break;
     case "idp/jwks":
       response = handlers.idpJwks();
+      break;
+    case "idp/session":
+      response = await handlers.providerSession(request);
       break;
     case "connected":
       response = await handlers.connected(request);
@@ -98,6 +102,7 @@ function isAllowedMethod(route: AuthRoute, method: string): boolean {
     case "oauth/protected-resource":
       return method === "GET";
     case "connect":
+    case "idp/session":
     case "logout":
     case "tokens":
     case "tokens/revoke":

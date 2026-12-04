@@ -195,6 +195,9 @@ test("IdP setup verifies a signed request and returns an opaque provider asserti
     assert.equal(parsed.payload.scope, setupRequest.scope);
     assert.equal(typeof parsed.payload.sid, "string");
     assert.equal(typeof parsed.payload.linkId, "string");
+    assert.equal(parsed.payload.sessionLifetime, "persistent");
+    assert.equal(parsed.payload.sessionExpiresAt, null);
+    assert.equal(parsed.payload.exp, issued + 600);
     assert.equal([...store.sessions.values()][0]?.userId, setupRequest.sub);
     assert.equal(JSON.stringify(parsed.payload).includes(FAKE_API_TOKEN), false);
   } finally {

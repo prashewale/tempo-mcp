@@ -43,10 +43,11 @@ npm run build
 | `MCP_SESSION_SECRET` | auth mode | - | At least 32 characters; signs cookies and derives the encryption key |
 | `MCP_ENCRYPTION_KEY` | no | derived | Optional 32-byte base64url AES-GCM key override |
 | `MCP_BASE_URL` | no | request origin | Public MCP base URL used in OAuth metadata |
-| `MCP_SESSION_TTL_HOURS` | no | `8` | Browser session lifetime |
-| `MCP_TOKEN_TTL_HOURS` | no | `8` | Bearer token lifetime (never exceeds the session) |
+| `MCP_SESSION_TTL_HOURS` | no | `8` | Browser cookie lifetime only; provider credentials do not expire automatically |
+| `MCP_TOKEN_TTL_HOURS` | no | `8` | Local MCP bearer token lifetime |
+| `MCP_REFRESH_TOKEN_TTL_HOURS` | no | `1440` | Local OAuth refresh-token lifetime, independent of browser expiry |
 | `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS` | no | - | Exact allowlists; wildcards are rejected |
-| `IDP_BASE_URL` / `IDP_LOGIN_SECRET` | together | - | Enables central IdP pairing and ES256 bearer validation |
+| `IDP_BASE_URL` | no | - | Enables central IdP pairing; requires `IDP_RESOURCE`. Assertions use public JWKS, not `IDP_LOGIN_SECRET` |
 | `IDP_RESOURCE` | with IdP | - | OAuth resource identifier for this MCP |
 | `IDP_RESOURCE_ID` | no | - | Expected IdP resource id in login requests |
 | `TEMPO_BASE_URL` | no | `https://api.tempo.io/4` | Tempo REST API base URL |
@@ -65,6 +66,73 @@ Secrets must be provided through environment variables or secret indirection; do
 Deploy the Vercel handlers with `vercel.json` rewrites. Users connect at `/login`, which accepts only a Tempo API token and optional base URL; `/connected` returns a copy-once MCP bearer token. Additional endpoints: `/connect`, `/logout`, `/tokens`, `/tokens/revoke`, `/idp/login`, and the OAuth metadata, registration, authorization, token, and refresh endpoints.
 
 401 responses advertise only `resource_metadata` via `WWW-Authenticate`; they do not link to a browser login page. When an IdP is configured, its ES256 access tokens must target `IDP_RESOURCE` and map to a verified local session before any provider call is made.
+
+### Persistent provider connections
+
+Verified Tempo API tokens remain AES-GCM encrypted in `tempo_mcp_sessions` until
+explicit deactivation or deletion. Provider records have `lifetime: "persistent"`
+and no expiry; browser-cookie expiry does not remove or deactivate them. Local
+MCP access/refresh tokens, IdP tokens, authorization codes and browser cookies
+still expire. Keep encryption/signing secrets stable and protect database access:
+encrypted provider credentials are now retained indefinitely.
+
+Tempo accepts a user-supplied API token, not a renewable password grant. If Tempo
+itself expires or revokes that token, connect a replacement at `/login`. This
+server cannot extend the upstream token's lifetime. OAuth code/refresh preflights
+verify credentials with a read-only request; failures do not consume the grant.
+Rejected credentials return `invalid_grant` with reconnection guidance; temporary
+provider outages return HTTP 503 `temporarily_unavailable`. No new retry behavior
+is added to worklog or timesheet mutations.
+
+The compatible central IdP receives short-lived provider assertions with
+`sessionLifetime: "persistent"` and `sessionExpiresAt: null`. It checks current
+provider status on issuance/introspection. `POST /idp/session` accepts JSON
+`{ "assertion": "<IdP-signed ES256 JWT>" }` with:
+
+- `typ: "idp_provider_session_request"`, trusted issuer and exact endpoint audience.
+- `resourceId`, owner `sub`, immutable provider `sid`, unique `jti`, `iat`, `nbf`, `exp`.
+- `action: "status" | "deactivate" | "delete"`; optional boolean `renew` verifies
+  the API token on status preflight, rather than minting a new Tempo token.
+
+Success returns `{ "active": true|false, "sessionLifetime": "persistent" }`;
+invalid commands return 403, upstream rejection returns 403 with
+`reason: "provider_reauthentication_required"`, and outages return 503. Only the
+trusted IdP's signed, resource/owner-bound commands can manage these records;
+ordinary end-user bearer tokens cannot. Owners deactivate or delete via the
+central IdP's authenticated, CSRF-protected `/account` forms. Deactivation retains
+the encrypted record; deletion removes it. Both block access and further refresh.
+Reconnect creates a new session and cannot reactivate the old session ID.
+Already-running upstream calls cannot be recalled.
+
+### Upgrade and migration (explicit approval required)
+
+Stop all old Tempo instances first: old code recreates the provider TTL index.
+Build the upgraded Tempo and central IdP code. Preview the narrowly scoped migration:
+
+```powershell
+npm run build
+npm run migrate:provider-sessions -- --dry-run
+# Only after database-owner approval and reviewing a backup/preview:
+npm run migrate:provider-sessions -- --apply --confirm
+```
+
+The script reads `.env`, prints counts only, drops only the known provider
+`session_ttl` index and removes provider expiry fields. It preserves revocation,
+encrypted credentials and all OAuth TTL indexes, and is safe to repeat. Startup
+fails closed if a provider TTL index remains; it never silently migrates a live DB.
+
+In `central-idp`, migrate only the exact configured Tempo resource ID:
+
+```powershell
+npm run migrate:provider-links -- --resource=tempo-mcp --dry-run
+# Only with separate approval after upgrading/migrating Tempo:
+npm run migrate:provider-links -- --resource=tempo-mcp --apply --confirm
+```
+
+Replace `tempo-mcp` with the real resource ID (including any local resource suffix).
+Deploy compatible provider/IdP versions together after approved migrations; do
+not roll back to TTL-creating code. Already-deleted sessions require a fresh
+provider connection and client authorization; expired OAuth credentials stay expired.
 
 ## Local stdio mode
 

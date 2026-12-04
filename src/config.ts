@@ -30,8 +30,10 @@ const envSchema = z.object({
   MCP_SESSION_SECRET: z.string().optional(),
   MCP_ENCRYPTION_KEY: z.string().optional(),
   MCP_BASE_URL: z.string().url().optional(),
+  // Browser cookie lifetime only; provider credentials persist until deactivated/deleted.
   MCP_SESSION_TTL_HOURS: z.coerce.number().int().positive().default(8),
   MCP_TOKEN_TTL_HOURS: z.coerce.number().int().positive().default(8),
+  MCP_REFRESH_TOKEN_TTL_HOURS: z.coerce.number().int().positive().default(1440),
   MCP_ALLOWED_HOSTS: z.string().optional(),
   MCP_ALLOWED_ORIGINS: z.string().optional(),
 

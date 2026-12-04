@@ -6,6 +6,7 @@ const ROUTES: Record<string, AuthRoute> = {
   "idp/login": "idp/login",
   "idp/setup": "idp/setup",
   "idp/jwks": "idp/jwks",
+  "idp/session": "idp/session",
   connect: "connect",
   connected: "connected",
   logout: "logout",

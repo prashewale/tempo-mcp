@@ -25,7 +25,8 @@ export class MemoryAuthStore implements AuthStore {
   async init(): Promise<void> {}
 
   async saveSession(session: StoredSession): Promise<void> {
-    this.sessions.set(session.sessionId, structuredClone(session));
+    const { expiresAt: _legacyExpiry, ...persistent } = session;
+    this.sessions.set(session.sessionId, structuredClone({ ...persistent, lifetime: "persistent" }));
   }
 
   async getSession(sessionId: string): Promise<StoredSession | undefined> {
@@ -38,8 +39,13 @@ export class MemoryAuthStore implements AuthStore {
     if (!session) return;
     const now = this.now();
     session.status = "revoked";
-    session.expiresAt = now;
     session.updatedAt = now;
+    await this.revokeTokensForSession(sessionId);
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    this.sessions.delete(sessionId);
+    await this.revokeTokensForSession(sessionId);
   }
 
   async createToken(token: StoredToken): Promise<void> {
@@ -96,11 +102,14 @@ export class MemoryAuthStore implements AuthStore {
   }
 
   async consumeRefreshToken(refreshTokenHash: string): Promise<StoredRefreshToken | undefined> {
-    const token = await this.getRefreshTokenByHash(refreshTokenHash);
-    if (!token) return undefined;
-    const consumedAt = this.now();
-    this.refreshTokens.get(token.refreshTokenId)!.consumedAt = consumedAt;
-    return { ...token, consumedAt };
+    // No await between lookup and consume: mirror Mongo's atomic findOneAndUpdate.
+    for (const token of this.refreshTokens.values()) {
+      if (token.refreshTokenHash !== refreshTokenHash) continue;
+      if (token.consumedAt || token.revokedAt || token.expiresAt.getTime() <= this.now().getTime()) return undefined;
+      token.consumedAt = this.now();
+      return structuredClone(token);
+    }
+    return undefined;
   }
 
   async revokeRefreshTokenForAccessToken(tokenId: string, sessionId: string): Promise<void> {

@@ -3,6 +3,7 @@ import { MongoClient, type Collection, type Document } from "mongodb";
 import type { TempoConfig } from "../config.js";
 import type { TempoCredentialSnapshot } from "../session.js";
 import { openJson, sealJson, type AuthKeys } from "./crypto.js";
+import { assertNoProviderSessionTtl } from "./persistent-provider-sessions.js";
 import type {
   AuthStore,
   OAuthClientRecord,
@@ -23,7 +24,8 @@ interface SessionDoc extends Document {
   createdAt: Date;
   verifiedAt: Date;
   updatedAt: Date;
-  expiresAt: Date;
+  lifetime?: "persistent";
+  expiresAt?: Date;
 }
 
 interface TokenDoc extends Document {
@@ -199,8 +201,9 @@ export class MongoAuthStore implements AuthStore {
     this.oauthCodes = db.collection<OAuthCodeDoc>("tempo_mcp_oauth_codes");
     this.idempotency = db.collection<IdempotencyDoc>("tempo_mcp_operation_idempotency");
 
+    // A live schema migration must be explicitly approved, never silently run on startup.
+    await assertNoProviderSessionTtl(this.sessions);
     await Promise.all([
-      this.sessions.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0, name: "session_ttl" }),
       this.sessions.createIndex({ userId: 1, updatedAt: -1 }, { name: "user_sessions" }),
       this.sessions.createIndex({ clientId: 1, updatedAt: -1 }, { name: "client_sessions" }),
       this.tokens.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0, name: "token_ttl" }),
@@ -264,7 +267,7 @@ export class MongoAuthStore implements AuthStore {
       createdAt: session.createdAt,
       verifiedAt: session.verifiedAt,
       updatedAt: session.updatedAt,
-      expiresAt: session.expiresAt,
+      lifetime: "persistent",
     };
     await sessions.replaceOne({ _id: session.sessionId }, doc, { upsert: true });
   }
@@ -284,14 +287,21 @@ export class MongoAuthStore implements AuthStore {
       createdAt: doc.createdAt,
       verifiedAt: doc.verifiedAt,
       updatedAt: doc.updatedAt,
-      expiresAt: doc.expiresAt,
+      lifetime: "persistent",
     };
   }
 
   async revokeSession(sessionId: string): Promise<void> {
     const { sessions } = await this.collections();
     const now = new Date();
-    await sessions.updateOne({ _id: sessionId }, { $set: { status: "revoked", updatedAt: now, expiresAt: now } });
+    await sessions.updateOne({ _id: sessionId }, { $set: { status: "revoked", updatedAt: now } });
+    await this.revokeTokensForSession(sessionId);
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    const { sessions } = await this.collections();
+    await sessions.deleteOne({ _id: sessionId });
+    await this.revokeTokensForSession(sessionId);
   }
 
   async createToken(token: StoredToken): Promise<void> {

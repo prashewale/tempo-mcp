@@ -12,7 +12,7 @@ export interface AuthenticatedUser {
   sessionId: string;
   scopes: Set<TempoScope>;
   oauthClientId?: string;
-  sessionExpiresAt: Date;
+  sessionExpiresAt: Date | null;
   tokenExpiresAt: Date;
   snapshot: TempoCredentialSnapshot;
 }
@@ -49,8 +49,7 @@ export async function authenticateIdpBearer(
   if (
     !session ||
     session.userId !== claims.sub ||
-    session.status !== "verified" ||
-    session.expiresAt.getTime() <= now.getTime()
+    session.status !== "verified"
   ) {
     return undefined;
   }
@@ -68,7 +67,7 @@ export async function authenticateIdpBearer(
     sessionId: claims.sid,
     scopes,
     oauthClientId: claims.clientId,
-    sessionExpiresAt: session.expiresAt,
+    sessionExpiresAt: null,
     tokenExpiresAt: new Date(claims.exp * 1000),
     snapshot: session.snapshot,
   };
@@ -91,8 +90,7 @@ export async function authenticateBearer(
   if (
     !session ||
     session.userId !== tokenRecord.userId ||
-    session.status !== "verified" ||
-    session.expiresAt.getTime() <= now.getTime()
+    session.status !== "verified"
   ) {
     return undefined;
   }
@@ -109,7 +107,7 @@ export async function authenticateBearer(
     sessionId: session.sessionId,
     scopes,
     oauthClientId: tokenRecord.clientId,
-    sessionExpiresAt: session.expiresAt,
+    sessionExpiresAt: null,
     tokenExpiresAt: tokenRecord.expiresAt,
     snapshot: session.snapshot,
   };

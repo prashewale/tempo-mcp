@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { TempoClient } from "../src/tempo-client.js";
+import { TempoClient, verifyTempoCredentials } from "../src/tempo-client.js";
+import { TempoApiError } from "../src/errors.js";
+import { config, FAKE_API_TOKEN } from "./helpers.js";
 
 function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(body), {
@@ -123,4 +125,31 @@ test("submitTimesheetForReview posts to the public Tempo approval endpoint", asy
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("credential preflight distinguishes upstream rejection from outages without exposing provider errors", async (t) => {
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const status of [401, 403, 503]) {
+      await t.test(String(status), async () => {
+        globalThis.fetch = async (_input, init) => {
+          assert.equal(init?.method, "GET");
+          return jsonResponse({ error: FAKE_API_TOKEN }, status, { "retry-after": "0" });
+        };
+        await assert.rejects(verifyTempoCredentials(FAKE_API_TOKEN, "https://api.tempo.io/4", config()), (error: unknown) => {
+          assert.ok(error instanceof TempoApiError);
+          assert.equal(error.status, status);
+          assert.ok(!error.message.includes(FAKE_API_TOKEN));
+          return true;
+        });
+      });
+    }
+    globalThis.fetch = async () => { throw new Error(FAKE_API_TOKEN); };
+    await assert.rejects(verifyTempoCredentials(FAKE_API_TOKEN, "https://api.tempo.io/4", config()), (error: unknown) => {
+      assert.ok(error instanceof TempoApiError);
+      assert.equal(error.status, 503);
+      assert.ok(!error.message.includes(FAKE_API_TOKEN));
+      return true;
+    });
+  } finally { globalThis.fetch = originalFetch; }
 });

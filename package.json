@@ -12,7 +12,8 @@
     "start": "node --env-file=.env dist/src/local-server.js",
     "dev": "node --env-file=.env --enable-source-maps dist/src/local-server.js",
     "stdio": "node dist/src/index.js",
-    "test": "node --test --enable-source-maps dist/tests/**/*.test.js"
+    "test": "node --test --enable-source-maps dist/tests/**/*.test.js",
+    "migrate:provider-sessions": "node --env-file=.env scripts/migrate-provider-sessions.mjs"
   },
   "engines": {
     "node": ">=20"

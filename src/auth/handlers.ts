@@ -6,10 +6,12 @@ import {
   mcpPublicJwk,
   signIdpProviderAssertion,
   verifyIdpSetupRequest,
+  verifyProviderSessionRequest,
   type IdpSetupRequest,
 } from "../idp.js";
 import type { TempoCredentialSnapshot } from "../session.js";
 import { normalizeTempoBaseUrl, verifyTempoCredentials } from "../tempo-client.js";
+import { TempoApiError } from "../errors.js";
 import {
   hashIdentifier,
   hashToken,
@@ -180,6 +182,62 @@ export class AuthHandlers {
     return jsonResponse({ keys: [mcpPublicJwk(this.config)] });
   }
 
+  /** Compatible with central-idp's signed persistent-provider management protocol. */
+  async providerSession(request: Request): Promise<Response> {
+    const body: unknown = await request.json().catch(() => undefined);
+    const assertion = isRecord(body) && typeof body.assertion === "string" ? body.assertion : "";
+    const command = await verifyProviderSessionRequest(assertion, this.config, this.now());
+    if (!command) return jsonResponse({ error: "invalid_provider_session_request" }, 403);
+    const session = await this.store.getSession(command.sid);
+    if (session && session.userId !== command.sub) return jsonResponse({ error: "invalid_provider_session_request" }, 403);
+    if (command.action === "delete") {
+      await this.store.deleteSession(command.sid);
+      return jsonResponse({ active: false, sessionLifetime: "persistent" });
+    }
+    if (command.action === "deactivate") {
+      await this.store.revokeSession(command.sid);
+      return jsonResponse({ active: false, sessionLifetime: "persistent" });
+    }
+    if (!session || session.status !== "verified") {
+      return jsonResponse({ active: false, reason: "provider_session_inactive", sessionLifetime: "persistent" });
+    }
+    // Tempo uses a user-supplied API token, not a renewable password grant.
+    // A refresh preflight verifies it with a read-only request; it never replays mutations.
+    if (command.renew) {
+      const failure = await this.providerCredentialFailure(session);
+      if (failure) return jsonResponse({ active: false, reason: failure,
+        login_url: `${publicBaseUrl(request, this.config)}/login`, sessionLifetime: "persistent" },
+        failure === "provider_reauthentication_required" ? 403 : 503);
+    }
+    // Deactivation/deletion can occur while the credential check is in flight.
+    const current = await this.store.getSession(command.sid);
+    return jsonResponse({ active: current?.status === "verified" && current.userId === command.sub,
+      sessionLifetime: "persistent" });
+  }
+
+  private async providerCredentialFailure(session: StoredSession): Promise<"provider_reauthentication_required" | "provider_unavailable" | undefined> {
+    try {
+      await this.verifyCredentialsFn(session.snapshot, this.config);
+      return undefined;
+    } catch (error) {
+      return error instanceof TempoApiError && [401, 403].includes(error.status)
+        ? "provider_reauthentication_required" : "provider_unavailable";
+    }
+  }
+
+  private async providerGrantError(session: StoredSession): Promise<Response | undefined> {
+    const failure = await this.providerCredentialFailure(session);
+    if (failure === "provider_reauthentication_required") {
+      return oauthError("invalid_grant", "Tempo credentials require sign-in. Reconnect the provider at /login, then reauthorize the client.");
+    }
+    if (failure) {
+      return jsonResponse({ error: "temporarily_unavailable", error_description: "Tempo credentials could not be checked. Try again later." }, 503);
+    }
+    const current = await this.store.getSession(session.sessionId);
+    if (!current || current.status !== "verified" || current.userId !== session.userId) return this.invalidGrant("session_invalid");
+    return undefined;
+  }
+
   /** Verifies a Tempo API token, stores it encrypted, and creates a local session. */
   async connect(request: Request): Promise<Response> {
     const form = await readForm(request);
@@ -215,7 +273,7 @@ export class AuthHandlers {
       createdAt: now,
       verifiedAt: now,
       updatedAt: now,
-      expiresAt,
+      lifetime: "persistent",
     });
 
     const browserCookie = this.cookie(
@@ -226,7 +284,7 @@ export class AuthHandlers {
     );
 
     if (idpSetup) {
-      return this.idpProviderCallbackResponse(idpSetup, userId, sessionId, expiresAt, request, [browserCookie]);
+      return this.idpProviderCallbackResponse(idpSetup, userId, sessionId, request, [browserCookie]);
     }
 
     if (oauthState) {
@@ -239,7 +297,7 @@ export class AuthHandlers {
       }
     }
 
-    const { token } = await this.issueToken(userId, sessionId, expiresAt, now);
+    const { token } = await this.issueToken(userId, sessionId, now);
     const response = redirectResponse("/connected");
     response.headers.append("Set-Cookie", browserCookie);
     response.headers.append("Set-Cookie", this.clearCookie(OAUTH_COOKIE, request));
@@ -285,7 +343,6 @@ export class AuthHandlers {
     const { token } = await this.issueToken(
       browser.value.userId,
       browser.value.sessionId,
-      browser.session.expiresAt,
     );
     const response = redirectResponse("/connected");
     response.headers.append("Set-Cookie", this.tokenRevealCookie(token, request));
@@ -457,18 +514,18 @@ export class AuthHandlers {
     if (
       !session ||
       session.userId !== record.userId ||
-      session.status !== "verified" ||
-      session.expiresAt.getTime() <= now.getTime()
+      session.status !== "verified"
     ) {
       return this.invalidGrant("session_invalid");
     }
+    const providerError = await this.providerGrantError(session);
+    if (providerError) return providerError;
     if (!(await this.store.consumeOAuthCode(record.codeHash))) return this.invalidGrant("code_not_found");
 
     const scope = record.scope ?? DEFAULT_TOKEN_SCOPE;
     const issued = await this.issueToken(
       record.userId,
       record.sessionId,
-      session.expiresAt,
       now,
       scope,
       record.clientId,
@@ -497,12 +554,13 @@ export class AuthHandlers {
     if (
       !session ||
       session.userId !== record.userId ||
-      session.status !== "verified" ||
-      session.expiresAt.getTime() <= now.getTime()
+      session.status !== "verified"
     ) {
       return this.invalidGrant("session_invalid");
     }
 
+    const providerError = await this.providerGrantError(session);
+    if (providerError) return providerError;
     // Atomic consume makes the refresh token one-time even across concurrent requests.
     if (!(await this.store.consumeRefreshToken(record.refreshTokenHash))) {
       return this.invalidGrant("refresh_not_found");
@@ -512,7 +570,6 @@ export class AuthHandlers {
     const issued = await this.issueToken(
       record.userId,
       record.sessionId,
-      session.expiresAt,
       now,
       scope,
       record.clientId,
@@ -543,7 +600,6 @@ export class AuthHandlers {
   private async issueToken(
     userId: string,
     sessionId: string,
-    sessionExpiresAt: Date,
     now = this.now(),
     scope = DEFAULT_TOKEN_SCOPE,
     clientId?: string,
@@ -551,9 +607,11 @@ export class AuthHandlers {
   ): Promise<IssuedToken> {
     const token = randomToken();
     const tokenId = randomId(16);
-    const expiresAt = new Date(
-      Math.min(sessionExpiresAt.getTime(), now.getTime() + this.config.MCP_TOKEN_TTL_HOURS * 3_600_000),
-    );
+    const active = await this.store.getSession(sessionId);
+    if (!active || active.status !== "verified" || active.userId !== userId) {
+      throw new TempoApiError({ status: 403, code: "provider_session_inactive", message: "Reconnect the provider at /login." });
+    }
+    const expiresAt = new Date(now.getTime() + this.config.MCP_TOKEN_TTL_HOURS * 3_600_000);
     await this.store.createToken({
       tokenId,
       tokenHash: hashToken(token),
@@ -577,8 +635,8 @@ export class AuthHandlers {
       scope,
       clientId,
       createdAt: now,
-      // A refresh token never extends access beyond the verified session.
-      expiresAt: new Date(sessionExpiresAt.getTime()),
+      // OAuth credentials still expire independently of the persistent provider record.
+      expiresAt: new Date(now.getTime() + this.config.MCP_REFRESH_TOKEN_TTL_HOURS * 3_600_000),
     });
     return { token, tokenId, expiresAt, refreshToken };
   }
@@ -592,8 +650,7 @@ export class AuthHandlers {
     if (
       !session ||
       session.userId !== value.userId ||
-      session.status !== "verified" ||
-      session.expiresAt.getTime() <= this.now().getTime()
+      session.status !== "verified"
     ) {
       return undefined;
     }
@@ -621,7 +678,6 @@ export class AuthHandlers {
     setup: IdpSetupRequest & { rawRequest: string },
     userId: string,
     sessionId: string,
-    sessionExpiresAt: Date,
     request: Request,
     extraCookies: string[] = [],
   ): Response {
@@ -630,7 +686,8 @@ export class AuthHandlers {
         request: setup,
         userId,
         sessionId,
-        sessionExpiresAt,
+        sessionLifetime: "persistent",
+        sessionExpiresAt: null,
         linkId: sessionId,
         now: this.now(),
       },

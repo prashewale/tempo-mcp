@@ -29,7 +29,7 @@ const handler = createMcpHandler(async (ctx) => {
   if (!extra?.sessionId) throw new Error("A verified Tempo session is required.");
 
   const session = await runtime.store.getSession(extra.sessionId);
-  if (!session || session.status !== "verified" || session.expiresAt.getTime() <= Date.now()) {
+  if (!session || session.status !== "verified" || session.userId !== extra.userId) {
     throw new Error("The Tempo session is no longer valid. Reconnect at " + loginUrl + ".");
   }
 
